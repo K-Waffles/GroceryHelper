@@ -1,0 +1,305 @@
+[
+ {
+  "id": "A",
+  "file": "receipt_A_harvest_lane.png",
+  "store": "HARVEST LANE MARKET",
+  "purchase_date": "11/28/2026",
+  "difficulty": "typical",
+  "subtotal": 44.3,
+  "tax": 0.0,
+  "food_items": [
+   {
+    "receipt_line": "ORG BABY SPINACH 5OZ",
+    "name": "Organic baby spinach",
+    "price": 2.99,
+    "foodkeeper": "Bagged greens (leaf, spinach, lettuce, etc.)",
+    "also_accept": [
+     "Lettuce (leaf, spinach)"
+    ]
+   },
+   {
+    "receipt_line": "GREEK YOGURT PLAIN 32OZ",
+    "name": "Plain Greek yogurt",
+    "price": 5.49,
+    "foodkeeper": "Yogurt",
+    "also_accept": []
+   },
+   {
+    "receipt_line": "LG BRN EGGS 1DZ",
+    "name": "Large brown eggs",
+    "price": 4.29,
+    "foodkeeper": "Eggs (in shell)",
+    "also_accept": []
+   },
+   {
+    "receipt_line": "STRAWBERRIES 1LB",
+    "name": "Strawberries",
+    "price": 3.99,
+    "foodkeeper": "Strawberries",
+    "also_accept": []
+   },
+   {
+    "receipt_line": "BROCCOLI CROWNS",
+    "name": "Broccoli crowns",
+    "price": 2.49,
+    "foodkeeper": "Broccoli and broccoli raab (rapini)",
+    "also_accept": []
+   },
+   {
+    "receipt_line": "CHKN THIGHS BNLS",
+    "name": "Boneless chicken thighs",
+    "price": 7.76,
+    "foodkeeper": "Chicken parts (legs or thighs)",
+    "also_accept": []
+   },
+   {
+    "receipt_line": "SHARP CHEDDAR BLK 8OZ",
+    "name": "Sharp cheddar block",
+    "price": 3.79,
+    "foodkeeper": "Cheese (hard such as cheddar, swiss, block parmesan)",
+    "also_accept": []
+   },
+   {
+    "receipt_line": "WHOLE MILK 1/2 GAL",
+    "name": "Whole milk",
+    "price": 2.89,
+    "foodkeeper": "Milk (plain or flavored)",
+    "also_accept": []
+   },
+   {
+    "receipt_line": "SOURDOUGH BOULE",
+    "name": "Sourdough bread",
+    "price": 4.49,
+    "foodkeeper": "Commercial bread products (including pan breads, flat breads, rolls, and buns)",
+    "also_accept": [
+     "Bread (homemade)"
+    ]
+   },
+   {
+    "receipt_line": "HUMMUS RST GARLIC 10OZ",
+    "name": "Roasted garlic hummus",
+    "price": 3.49,
+    "foodkeeper": "Hummus (commercial (pasteurized, with preservatives))",
+    "also_accept": []
+   },
+   {
+    "receipt_line": "BANANAS",
+    "name": "Bananas",
+    "price": 0.92,
+    "foodkeeper": "Bananas",
+    "also_accept": []
+   },
+   {
+    "receipt_line": "ZUCCHINI",
+    "name": "Zucchini",
+    "price": 1.71,
+    "foodkeeper": "Zucchini (fresh, whole)",
+    "also_accept": [
+     "Squash (summer and zucchini)"
+    ]
+   }
+  ],
+  "should_be_excluded": []
+ },
+ {
+  "id": "B",
+  "file": "receipt_B_capitol_fresh.png",
+  "store": "CAPITOL FRESH GROCER",
+  "purchase_date": "11/29/2026",
+  "difficulty": "abbreviations + non-food + savings lines",
+  "subtotal": 51.32,
+  "tax": 0.75,
+  "food_items": [
+   {
+    "receipt_line": "ORG BRCLI CRWN",
+    "name": "Organic broccoli crowns",
+    "price": 2.49,
+    "foodkeeper": "Broccoli and broccoli raab (rapini)",
+    "also_accept": []
+   },
+   {
+    "receipt_line": "ZUCC GRN",
+    "name": "Green zucchini",
+    "price": 2.23,
+    "foodkeeper": "Zucchini (fresh, whole)",
+    "also_accept": [
+     "Squash (summer and zucchini)"
+    ]
+   },
+   {
+    "receipt_line": "GRD BF 80/20 1LB",
+    "name": "Ground beef 80/20",
+    "price": 6.99,
+    "foodkeeper": "Beef (ground)",
+    "also_accept": []
+   },
+   {
+    "receipt_line": "RSPBRY 6OZ",
+    "name": "Raspberries",
+    "price": 3.99,
+    "foodkeeper": "Raspberries",
+    "also_accept": []
+   },
+   {
+    "receipt_line": "SPR MX SALAD 5OZ",
+    "name": "Spring mix salad",
+    "price": 3.49,
+    "foodkeeper": "Bagged greens (leaf, spinach, lettuce, etc.)",
+    "also_accept": []
+   },
+   {
+    "receipt_line": "TORT FLR 10CT",
+    "name": "Flour tortillas",
+    "price": 2.79,
+    "foodkeeper": "Tortillas (flour)",
+    "also_accept": []
+   },
+   {
+    "receipt_line": "MOZZ SHRD 8OZ",
+    "name": "Shredded mozzarella",
+    "price": 3.29,
+    "foodkeeper": "Cheese (shredded; cheddar, mozzarella, etc.)",
+    "also_accept": []
+   },
+   {
+    "receipt_line": "OJ NO PULP 52OZ",
+    "name": "Orange juice, no pulp",
+    "price": 4.49,
+    "foodkeeper": "Orange juice (commercially packaged carton)",
+    "also_accept": []
+   },
+   {
+    "receipt_line": "BAGEL EVRYTHNG 6CT",
+    "name": "Everything bagels",
+    "price": 3.99,
+    "foodkeeper": "Commercial bread products (including pan breads, flat breads, rolls, and buns)",
+    "also_accept": [
+     "Bagel (fresh baked)"
+    ]
+   },
+   {
+    "receipt_line": "ROTSSRE CHKN",
+    "name": "Rotisserie chicken",
+    "price": 7.99,
+    "foodkeeper": "Rotisserie chicken",
+    "also_accept": []
+   }
+  ],
+  "should_be_excluded": [
+   {
+    "receipt_line": "CLUB SAVINGS",
+    "why_excluded": "discount"
+   },
+   {
+    "receipt_line": "CLUB SAVINGS",
+    "why_excluded": "discount"
+   },
+   {
+    "receipt_line": "PPR TWL 6RL        T",
+    "why_excluded": "non-food"
+   },
+   {
+    "receipt_line": "DISH SOAP 19OZ     T",
+    "why_excluded": "non-food"
+   },
+   {
+    "receipt_line": "BTL DEP",
+    "why_excluded": "fee"
+   }
+  ]
+ },
+ {
+  "id": "C",
+  "file": "receipt_C_riverside_hard.png",
+  "store": "RIVERSIDE FOODS CO-OP",
+  "purchase_date": "11/27/26",
+  "difficulty": "hard: tilted, blurry, faded, void + coupon",
+  "subtotal": 28.44,
+  "tax": 0.0,
+  "food_items": [
+   {
+    "receipt_line": "KALE LACINATO BN",
+    "name": "Lacinato kale",
+    "price": 2.49,
+    "foodkeeper": "Kale",
+    "also_accept": []
+   },
+   {
+    "receipt_line": "CLNTRO BN",
+    "name": "Cilantro",
+    "price": 0.99,
+    "foodkeeper": "Cilantro",
+    "also_accept": [
+     "Herbs"
+    ]
+   },
+   {
+    "receipt_line": "AVOC HASS LG",
+    "name": "Hass avocados",
+    "price": 2.58,
+    "foodkeeper": "Avocados",
+    "also_accept": []
+   },
+   {
+    "receipt_line": "TOFU XFIRM 14OZ",
+    "name": "Extra-firm tofu",
+    "price": 2.29,
+    "foodkeeper": "Tofu",
+    "also_accept": []
+   },
+   {
+    "receipt_line": "HALF&HALF QT",
+    "name": "Half and half",
+    "price": 3.79,
+    "foodkeeper": "Cream (half and half)",
+    "also_accept": []
+   },
+   {
+    "receipt_line": "SALMON ATL FLT",
+    "name": "Atlantic salmon fillet",
+    "price": 10.91,
+    "foodkeeper": "Fatty fish (bluefish, catfish, mackerel, mullet, salmon, tuna, etc.)",
+    "also_accept": []
+   },
+   {
+    "receipt_line": "JALAP PEP",
+    "name": "Jalape\u00f1o peppers",
+    "price": 0.46,
+    "foodkeeper": "Hot peppers",
+    "also_accept": []
+   },
+   {
+    "receipt_line": "GINGER RT",
+    "name": "Ginger root",
+    "price": 0.88,
+    "foodkeeper": "Ginger root",
+    "also_accept": []
+   },
+   {
+    "receipt_line": "GRK YGRT 5.3OZ",
+    "name": "Greek yogurt cups (4)",
+    "price": 5.0,
+    "foodkeeper": "Yogurt",
+    "also_accept": []
+   }
+  ],
+  "should_be_excluded": [
+   {
+    "receipt_line": "STRWBRY 1LB",
+    "why_excluded": "voided"
+   },
+   {
+    "receipt_line": "VOID STRWBRY 1LB",
+    "why_excluded": "void line"
+   },
+   {
+    "receipt_line": "CPN GRK YGRT",
+    "why_excluded": "coupon"
+   },
+   {
+    "receipt_line": "BAG FEE",
+    "why_excluded": "fee"
+   }
+  ]
+ }
+]

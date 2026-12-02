@@ -1,0 +1,77 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Bricolage Grotesque", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    background-color: #f8faf9;
+    color: #111815;
+  }
+
+  h1,
+  h2,
+  h3,
+  h4 {
+    font-family: var(--font-display);
+    text-wrap: balance;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+@keyframes food-wiggle {
+  0%,
+  76%,
+  100% {
+    transform: rotate(0deg);
+  }
+  80% {
+    transform: rotate(-10deg);
+  }
+  86% {
+    transform: rotate(8deg);
+  }
+  92% {
+    transform: rotate(-5deg);
+  }
+}
+
+@keyframes food-bounce {
+  0%,
+  55%,
+  100% {
+    transform: translateY(0);
+  }
+  20% {
+    transform: translateY(-4px);
+  }
+  38% {
+    transform: translateY(0) scale(1.04, 0.96);
+  }
+}
+
+.animate-food-wiggle {
+  display: inline-block;
+  transform-origin: 50% 85%;
+  animation: food-wiggle 4s ease-in-out infinite;
+}
+
+.animate-food-bounce {
+  display: inline-block;
+  transform-origin: 50% 85%;
+  animation: food-bounce 1.4s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-food-wiggle,
+  .animate-food-bounce {
+    animation: none !important;
+  }
+}

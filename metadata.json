@@ -1,0 +1,6 @@
+{
+  "name": "Grocery AI",
+  "description": "Snap a grocery receipt to build an eat-this-first list with USDA FoodKeeper shelf-life dates, recipes, daily check-ins, and waste tracking — powered by any AI model you choose.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
