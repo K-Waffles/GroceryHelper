@@ -62,8 +62,13 @@
 
 <script>
   // The laptop running Grocery AI posts its current address to this gist whenever it starts.
-  const LINK_FILE = 'https://gist.githubusercontent.com/K-Waffles/98a0ef9266d2e2572d2e0d3030d6194b/raw/grocery-ai-link.json';
-  const RETRY_SECONDS = 15;
+  const GIST_ID = '98a0ef9266d2e2572d2e0d3030d6194b';
+  const GIST_FILE = 'grocery-ai-link.json';
+  // GitHub's API always returns the latest version. (The raw file is served from caches that
+  // can lag by minutes, so it's only a fallback if the API's hourly limit is reached.)
+  const GIST_API = 'https://api.github.com/gists/' + GIST_ID;
+  const GIST_RAW = 'https://gist.githubusercontent.com/K-Waffles/' + GIST_ID + '/raw/' + GIST_FILE;
+  const RETRY_SECONDS = 30;
 
   const $ = (id) => document.getElementById(id);
   let retryTimer = null;
@@ -106,15 +111,25 @@
     retryTimer = setTimeout(check, RETRY_SECONDS * 1000);
   }
 
+  async function readLink() {
+    // 'no-cache' makes the browser ask GitHub whether the gist changed (ETag); "unchanged"
+    // answers don't count against the API's hourly limit for this network.
+    const res = await fetch(GIST_API, { cache: 'no-cache', headers: { Accept: 'application/vnd.github+json' } });
+    if (res.ok) {
+      const gist = await res.json();
+      return JSON.parse(gist.files[GIST_FILE].content);
+    }
+    const raw = await fetch(GIST_RAW + '?t=' + Date.now(), { cache: 'no-store' });
+    if (!raw.ok) throw new Error('HTTP ' + raw.status);
+    return raw.json();
+  }
+
   async function check() {
     clearTimeout(retryTimer);
     show({ status: 'Finding Grocery AI…', busy: true });
     let info;
     try {
-      // The timestamp skips GitHub's 5-minute cache so a fresh address is picked up right away.
-      const res = await fetch(LINK_FILE + '?t=' + Date.now(), { cache: 'no-store' });
-      if (!res.ok) throw new Error('HTTP ' + res.status);
-      info = await res.json();
+      info = await readLink();
     } catch {
       show({ status: 'Couldn’t check whether Grocery AI is running.', detail: 'Check your internet connection and try again.', tone: 'bad', retry: true });
       return;
