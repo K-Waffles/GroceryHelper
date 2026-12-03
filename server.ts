@@ -7,17 +7,22 @@ import { fileURLToPath } from 'node:url';
 import { createServer as createViteServer } from 'vite';
 import {
   extractJsonFromText,
-  getOllamaBaseUrl,
-  getOllamaModel,
   getProviderCatalog,
   invokeAI,
-  sanitizeModelId,
   validateCustomBaseUrl,
   type ProviderId,
   type ProviderModelOption,
 } from './server/aiRouter.ts';
 import { readReceiptLocal } from './server/localReceipt.ts';
 import { getAdminStatus, isLocalAdminRequest, trackRequest } from './server/adminStatus.ts';
+import {
+  getActiveChoice,
+  listCloudModels,
+  listLocalVisionModels,
+  setWarmUpImage,
+  switchModel,
+  warmUpOllamaModel,
+} from './server/modelControl.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -99,44 +104,6 @@ function getOpenRouterSession(req: Request): OpenRouterSession | null {
   const token = authHeader.slice(7).trim();
   if (!token || token.length > 128) return null;
   return openRouterSessions.get(token) ?? null;
-}
-
-/* ---------- On-device model (Ollama) ---------- */
-
-/**
- * Load the local model at startup, keep it in memory for an hour, then run one short scan
- * of a sample receipt. The first image request after loading is several times slower
- * (weights and the vision encoder are still being paged in), so we pay that cost here
- * instead of during the user's first scan. Failures are only logged.
- */
-function warmUpOllama(): void {
-  const model = getOllamaModel();
-  const base = getOllamaBaseUrl();
-  if (!model || !base) return;
-  const nativeApi = base.replace(/\/v1$/, '');
-  const t0 = Date.now();
-  fetch(`${nativeApi}/api/generate`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ model, keep_alive: '1h' }),
-  })
-    .then(async (r) => {
-      if (!r.ok) {
-        console.log(`Ollama could not load "${model}" (HTTP ${r.status}). Is the model downloaded?`);
-        return;
-      }
-      console.log(`On-device model "${model}" loaded via Ollama; warming up with a sample receipt...`);
-      const sample = path.resolve(__dirname, 'public/samples/receipt_A_harvest_lane.jpg');
-      await invokeAI({
-        provider: 'ollama',
-        model,
-        prompt: 'What is the store name on this receipt? Reply with the name only.',
-        image: { base64: fs.readFileSync(sample).toString('base64'), mimeType: 'image/jpeg' },
-        temperature: 0,
-      });
-      console.log(`On-device model ready (${Math.round((Date.now() - t0) / 1000)}s warm-up)`);
-    })
-    .catch(() => console.log('Ollama is not running. Open the Ollama app to use the on-device model.'));
 }
 
 /* ---------- Bring-your-own API key (per request) ---------- */
@@ -284,12 +251,6 @@ Reply with ONLY a JSON array of 3 objects:
 "uses" lists the integer ids of fridge items used. Keep 4-6 short steps per recipe.`;
 }
 
-function parseProvider(raw: unknown): ProviderId {
-  if (typeof raw === 'string' && VALID_PROVIDERS.has(raw as ProviderId)) {
-    return raw as ProviderId;
-  }
-  return 'gemini';
-}
 
 async function startServer() {
   const app = express();
@@ -315,6 +276,45 @@ async function startServer() {
     }
     res.setHeader('Cache-Control', 'no-store');
     res.json(await getAdminStatus(PORT));
+  });
+
+  /**
+   * Changes must come from the dashboard page itself. A website open in another tab could
+   * otherwise send requests to localhost from your browser; browsers always attach an Origin
+   * header to such POSTs, so we require it to be this server's own localhost address.
+   */
+  const isDashboardWrite = (req: Request): boolean => {
+    if (!isLocalAdminRequest(req)) return false;
+    const origin = req.get('origin');
+    return origin === `http://localhost:${PORT}` || origin === `http://127.0.0.1:${PORT}`;
+  };
+
+  app.get('/api/admin/models', async (req, res) => {
+    if (!isLocalAdminRequest(req)) {
+      res.status(404).json({ error: 'Not found' });
+      return;
+    }
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ local: await listLocalVisionModels(), cloud: listCloudModels() });
+  });
+
+  // Body: {"provider": "ollama", "model": "qwen3-vl:8b-instruct"}, or {"reset": true} for the .env default.
+  app.post('/api/admin/model', async (req, res) => {
+    if (!isDashboardWrite(req)) {
+      res.status(403).json({ error: 'Only the dashboard on this computer can change the model.' });
+      return;
+    }
+    const body = (req.body ?? {}) as { provider?: unknown; model?: unknown; reset?: unknown };
+    const error = body.reset
+      ? await switchModel(null)
+      : VALID_PROVIDERS.has(body.provider as ProviderId) && typeof body.model === 'string'
+        ? await switchModel({ provider: body.provider as ProviderId, model: body.model })
+        : 'Choose a model to switch to.';
+    if (error) {
+      res.status(400).json({ error });
+      return;
+    }
+    res.json({ ok: true, active: getActiveChoice() });
   });
 
   /* ---------- OpenRouter OAuth PKCE Routes ---------- */
@@ -552,27 +552,26 @@ async function startServer() {
   app.get('/api/providers', (req, res) => {
     const orSession = getOpenRouterSession(req);
     const providers = getProviderCatalog({ openrouterConnected: Boolean(orSession) });
-    const defaultProvider =
-      (orSession ? providers.find((p) => p.id === 'openrouter') : null) ??
-      providers.find((p) => p.configured) ??
-      providers[0];
+    const fallback = providers[0];
+    const active = getActiveChoice() ?? { provider: fallback.id, model: fallback.defaultVisionModel };
 
     res.json({
       providers,
       openrouterAccount: orSession ? orSession.account : null,
-      defaultVision: {
-        provider: defaultProvider.id,
-        model: defaultProvider.defaultVisionModel,
-      },
-      defaultRecipe: {
-        provider: defaultProvider.id,
-        model: defaultProvider.defaultRecipeModel,
-      },
+      defaultVision: active,
+      defaultRecipe: active,
     });
   });
 
   app.post('/api/ai/test', async (req, res) => {
-    const provider = parseProvider(req.body?.provider);
+    // The server decides which model to use (the .env default, or a test choice made on
+    // the local dashboard); whatever model the browser sends is ignored.
+    const active = getActiveChoice();
+    if (!active) {
+      res.status(503).json({ error: 'No AI model is set up on the server.' });
+      return;
+    }
+    const provider = active.provider;
     const orSession = getOpenRouterSession(req);
     const catalog = getProviderCatalog({ openrouterConnected: Boolean(orSession) });
     const info = catalog.find((p) => p.id === provider);
@@ -580,7 +579,7 @@ async function startServer() {
       res.status(400).json({ error: 'Unknown provider selected.' });
       return;
     }
-    const model = sanitizeModelId(req.body?.model, info.defaultRecipeModel);
+    const model = active.model;
     const t0 = Date.now();
     try {
       const result = await invokeAI({
@@ -603,7 +602,14 @@ async function startServer() {
   });
 
   app.post('/api/ai/read-receipt', async (req, res) => {
-    const provider = parseProvider(req.body?.provider);
+    // The server decides which model to use (the .env default, or a test choice made on
+    // the local dashboard); whatever model the browser sends is ignored.
+    const active = getActiveChoice();
+    if (!active) {
+      res.status(503).json({ error: 'No AI model is set up on the server.' });
+      return;
+    }
+    const provider = active.provider;
     const orSession = getOpenRouterSession(req);
     const catalog = getProviderCatalog({ openrouterConnected: Boolean(orSession) });
     const info = catalog.find((p) => p.id === provider);
@@ -624,7 +630,7 @@ async function startServer() {
       return;
     }
 
-    const model = sanitizeModelId(req.body?.model, info.defaultVisionModel);
+    const model = active.model;
     const t0 = Date.now();
 
     // Scans can take over a minute (on-device models, or several people queued), and proxies
@@ -702,7 +708,14 @@ async function startServer() {
   });
 
   app.post('/api/ai/recipes', async (req, res) => {
-    const provider = parseProvider(req.body?.provider);
+    // The server decides which model to use (the .env default, or a test choice made on
+    // the local dashboard); whatever model the browser sends is ignored.
+    const active = getActiveChoice();
+    if (!active) {
+      res.status(503).json({ error: 'No AI model is set up on the server.' });
+      return;
+    }
+    const provider = active.provider;
     const orSession = getOpenRouterSession(req);
     const catalog = getProviderCatalog({ openrouterConnected: Boolean(orSession) });
     const info = catalog.find((p) => p.id === provider);
@@ -739,7 +752,7 @@ async function startServer() {
       return;
     }
 
-    const model = sanitizeModelId(req.body?.model, info.defaultRecipeModel);
+    const model = active.model;
 
     res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
     res.setHeader('Cache-Control', 'no-cache, no-transform');
@@ -832,7 +845,9 @@ async function startServer() {
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`Grocery AI server listening on http://localhost:${PORT}`);
-    warmUpOllama();
+    setWarmUpImage(path.resolve(__dirname, 'public/samples/receipt_A_harvest_lane.jpg'));
+    const active = getActiveChoice();
+    if (active?.provider === 'ollama') void warmUpOllamaModel(active.model);
   });
 }
 

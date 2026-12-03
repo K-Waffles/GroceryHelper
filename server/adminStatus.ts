@@ -6,7 +6,8 @@
  * The dashboard is only served to requests made on this computer (see isLocalAdminRequest).
  */
 import type { Request, Response } from 'express';
-import { getOllamaBaseUrl, getOllamaModel, getProviderCatalog } from './aiRouter.ts';
+import { getOllamaBaseUrl, getProviderCatalog } from './aiRouter.ts';
+import { getModelControlState, sameOllamaModel } from './modelControl.ts';
 
 export type RequestSource = 'this computer' | 'local network' | 'tunnel';
 
@@ -98,8 +99,7 @@ async function getJson(url: string, timeoutMs = 1500): Promise<unknown | null> {
   }
 }
 
-async function ollamaStatus() {
-  const model = getOllamaModel();
+async function ollamaStatus(model: string | null) {
   const base = getOllamaBaseUrl();
   if (!model || !base) {
     return { configured: false, running: false, model: null, version: null, loaded: null };
@@ -109,7 +109,7 @@ async function ollamaStatus() {
     getJson(`${nativeApi}/api/version`) as Promise<{ version?: string } | null>,
     getJson(`${nativeApi}/api/ps`) as Promise<{ models?: Array<Record<string, unknown>> } | null>,
   ]);
-  const entry = ps?.models?.find((m) => String(m.name ?? '').split(':')[0] === model.split(':')[0]);
+  const entry = ps?.models?.find((m) => sameOllamaModel(String(m.name ?? ''), model));
   return {
     configured: true,
     running: Boolean(version),
@@ -143,15 +143,21 @@ async function tunnelStatus() {
 }
 
 export async function getAdminStatus(port: number) {
-  const catalog = getProviderCatalog();
-  const active = catalog.find((p) => p.configured) ?? null;
-  const [ollama, tunnel] = await Promise.all([ollamaStatus(), tunnelStatus()]);
+  const control = getModelControlState();
+  const active = control.active;
+  const providerName = active ? (getProviderCatalog().find((p) => p.id === active.provider)?.name ?? active.provider) : null;
+  const [ollama, tunnel] = await Promise.all([
+    ollamaStatus(active?.provider === 'ollama' ? active.model : null),
+    tunnelStatus(),
+  ]);
   return {
     now: new Date().toISOString(),
     server: { port, uptimeSec: Math.round((Date.now() - startedAt) / 1000) },
-    activeModel: active
-      ? { provider: active.id, providerName: active.name, model: active.defaultVisionModel }
-      : null,
+    activeModel: active ? { provider: active.provider, providerName, model: active.model } : null,
+    defaultModel: control.default,
+    modelOverridden: control.overridden,
+    modelLoading: control.loadingModel,
+    modelLoadError: control.lastLoadError,
     ollama,
     tunnel,
     inProgress: events.filter((e) => e.status === 'running').length,

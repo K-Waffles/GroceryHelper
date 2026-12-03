@@ -42,6 +42,17 @@
   button { font: inherit; font-size: 12px; padding: 3px 9px; border-radius: 6px; border: 1px solid var(--line);
     background: var(--bg); color: var(--text); cursor: pointer; flex: none; }
   button:hover { border-color: var(--muted); }
+  .switcher { margin-top: 12px; }
+  .switch-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 10px; }
+  select { font: inherit; font-size: 13px; padding: 6px 8px; border-radius: 8px; border: 1px solid var(--line);
+    background: var(--bg); color: var(--text); min-width: 0; flex: 1 1 320px; max-width: 100%; }
+  .switch-row button { font-size: 13px; padding: 6px 12px; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: var(--card); font-weight: 600; }
+  button:disabled { opacity: 0.5; cursor: default; }
+  .msg { margin-top: 8px; font-size: 13px; color: var(--muted); min-height: 1.45em; overflow-wrap: anywhere; }
+  .msg.ok { color: var(--ok); } .msg.bad { color: var(--bad); }
+  .tag { display: inline-block; margin-left: 6px; padding: 0 7px; border-radius: 999px; font-size: 11px;
+    font-weight: 600; background: var(--warn-bg); color: var(--warn); vertical-align: middle; }
   section.log { margin-top: 22px; }
   .log-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 8px; margin-bottom: 8px; }
   .log-head h2 { font-size: 15px; margin: 0; }
@@ -91,6 +102,19 @@
       <div class="meta" id="act-meta"></div>
     </div>
   </div>
+
+  <section class="card switcher">
+    <h2>Switch model (for testing)</h2>
+    <div class="meta">Changes the model for everyone using the app right away, including phones.
+      It’s temporary: restarting the server goes back to the default in <code>.env</code>.</div>
+    <div class="switch-row">
+      <select id="model-select" aria-label="Model"><option>Loading models…</option></select>
+      <button type="button" class="primary" id="use-btn">Use this model</button>
+      <button type="button" id="test-btn">Test</button>
+      <button type="button" id="reset-btn">Reset to default</button>
+    </div>
+    <div class="msg" id="switch-msg" role="status"></div>
+  </section>
 
   <section class="log">
     <div class="log-head">
@@ -148,7 +172,14 @@
 
     const o = d.ollama;
     const active = d.activeModel;
-    if (!active) {
+    lastStatus = d;
+    const tag = d.modelOverridden ? '<span class="tag">test choice</span>' : '';
+    if (d.modelLoading) {
+      setStatus('ai', 'run', 'Loading ' + d.modelLoading + '…',
+        'Loading into memory and warming up. The first load can take a minute; requests made now will wait.');
+    } else if (d.modelLoadError && active && active.provider === 'ollama' && !o.loaded) {
+      setStatus('ai', 'bad', active.model, esc(d.modelLoadError));
+    } else if (!active) {
       setStatus('ai', 'bad', 'No AI model available', 'Set <code>OLLAMA_MODEL</code> in .env and restart the server.');
     } else if (active.provider !== 'ollama') {
       setStatus('ai', 'warn', active.model, `Using <b>${esc(active.providerName)}</b> (cloud), not the on-device model.`);
@@ -160,6 +191,8 @@
       setStatus('ai', 'ok', o.model,
         `On this computer · Ollama ${esc(o.version)}<br>${o.loaded.memoryGb.toFixed(1)} GB · ${o.loaded.onGpu ? 'GPU' : 'partly CPU (slower)'} · ${esc(untilText(o.loaded.unloadsAt))}`);
     }
+    if (tag) $('ai-status').insertAdjacentHTML('beforeend', tag);
+    $('reset-btn').disabled = !d.modelOverridden;
 
     const t = d.tunnel;
     if (!t.running) {
@@ -195,6 +228,110 @@
       '<tr><td colspan="6" class="empty">No requests yet. Scan a receipt or ask for recipes and they’ll show up here.</td></tr>';
   }
 
+  /* ---------- Model switcher ---------- */
+  let lastStatus = null;
+  const keyOf = (provider, model) => JSON.stringify({ provider, model });
+  const sameLocal = (a, b) => (a.includes(':') ? a : a + ':latest') === (b.includes(':') ? b : b + ':latest');
+
+  function showMsg(text, tone) {
+    const el = $('switch-msg');
+    el.textContent = text;
+    el.className = 'msg' + (tone ? ' ' + tone : '');
+  }
+
+  async function loadModels(selectActive) {
+    try {
+      const res = await fetch('/api/admin/models', { cache: 'no-store' });
+      const data = await res.json();
+      const active = lastStatus && lastStatus.activeModel;
+      const def = lastStatus && lastStatus.defaultModel;
+      const sel = $('model-select');
+      const previous = sel.value;
+      let html = '';
+      if (data.local.length) {
+        html += '<optgroup label="On this computer (Ollama)">';
+        for (const m of data.local) {
+          const isDefault = def && def.provider === 'ollama' && sameLocal(def.model, m.name);
+          const details = [m.parameterSize, m.sizeGb ? m.sizeGb.toFixed(1) + ' GB' : null].filter(Boolean).join(', ');
+          html += `<option value='${esc(keyOf('ollama', m.name))}'>${esc(m.name)}${details ? ' — ' + esc(details) : ''}${isDefault ? ' (default)' : ''}</option>`;
+        }
+        html += '</optgroup>';
+      }
+      for (const p of data.cloud) {
+        if (!p.models.length) continue;
+        html += `<optgroup label="${esc(p.providerName)} (cloud)">`;
+        for (const m of p.models) {
+          html += `<option value='${esc(keyOf(p.provider, m.id))}'>${esc(m.label)}</option>`;
+        }
+        html += '</optgroup>';
+      }
+      sel.innerHTML = html || '<option value="">No models found. Is Ollama running?</option>';
+      const options = [...sel.options].map((o) => o.value);
+      const activeKey = active && options.find((v) => {
+        try {
+          const c = JSON.parse(v);
+          return c.provider === active.provider &&
+            (c.provider === 'ollama' ? sameLocal(c.model, active.model) : c.model === active.model);
+        } catch { return false; }
+      });
+      if (selectActive && activeKey) sel.value = activeKey;
+      else if (options.includes(previous)) sel.value = previous;
+    } catch {
+      showMsg('Could not load the list of models.', 'bad');
+    }
+  }
+
+  async function postJson(url, body) {
+    const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data.ok === false) throw new Error(data.error || 'HTTP ' + res.status);
+    return data;
+  }
+
+  $('use-btn').onclick = async () => {
+    const value = $('model-select').value;
+    if (!value) return;
+    const choice = JSON.parse(value);
+    $('use-btn').disabled = true;
+    showMsg('Switching to ' + choice.model + '…');
+    try {
+      await postJson('/api/admin/model', choice);
+      showMsg('Now using ' + choice.model + ' for every scan and recipe request.' +
+        (choice.provider === 'ollama' ? ' It’s loading; watch the AI model card above.' : ''), 'ok');
+      await refresh();
+    } catch (err) {
+      showMsg(err.message, 'bad');
+    } finally {
+      $('use-btn').disabled = false;
+    }
+  };
+
+  $('reset-btn').onclick = async () => {
+    showMsg('Going back to the default model…');
+    try {
+      const data = await postJson('/api/admin/model', { reset: true });
+      showMsg('Back to the default: ' + (data.active ? data.active.model : 'none') + '.', 'ok');
+      await refresh();
+      await loadModels(true);
+    } catch (err) {
+      showMsg(err.message, 'bad');
+    }
+  };
+
+  $('test-btn').onclick = async () => {
+    const model = lastStatus && lastStatus.activeModel ? lastStatus.activeModel.model : 'the model';
+    $('test-btn').disabled = true;
+    showMsg('Sending a tiny test request to ' + model + '…');
+    try {
+      const data = await postJson('/api/ai/test', {});
+      showMsg(`${data.model} replied “${data.reply}” in ${(data.ms / 1000).toFixed(1)}s.`, 'ok');
+    } catch (err) {
+      showMsg('Test failed: ' + err.message, 'bad');
+    } finally {
+      $('test-btn').disabled = false;
+    }
+  };
+
   async function refresh() {
     try {
       const res = await fetch('/api/admin/status', { cache: 'no-store' });
@@ -206,8 +343,9 @@
       setStatus('srv', 'bad', 'Not responding', 'Start it with <code>npm run dev</code>');
     }
   }
-  refresh();
+  refresh().then(() => loadModels(true));
   setInterval(refresh, 2000);
+  setInterval(() => loadModels(false), 30000);
 </script>
 </body>
 </html>
