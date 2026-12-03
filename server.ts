@@ -17,6 +17,7 @@ import {
   type ProviderModelOption,
 } from './server/aiRouter.ts';
 import { readReceiptLocal } from './server/localReceipt.ts';
+import { getAdminStatus, isLocalAdminRequest, trackRequest } from './server/adminStatus.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -295,6 +296,26 @@ async function startServer() {
   const PORT = Number(process.env.PORT) || 3000;
 
   app.use(express.json({ limit: '25mb' }));
+
+  /* ---------- Local status dashboard (this computer only) ---------- */
+
+  // Not reachable through the tunnel or from other devices: those get a plain 404.
+  app.get('/admin', (req, res) => {
+    if (!isLocalAdminRequest(req)) {
+      res.status(404).send('Not found');
+      return;
+    }
+    res.sendFile(path.resolve(__dirname, 'server/admin.html'));
+  });
+
+  app.get('/api/admin/status', async (req, res) => {
+    if (!isLocalAdminRequest(req)) {
+      res.status(404).json({ error: 'Not found' });
+      return;
+    }
+    res.setHeader('Cache-Control', 'no-store');
+    res.json(await getAdminStatus(PORT));
+  });
 
   /* ---------- OpenRouter OAuth PKCE Routes ---------- */
 
@@ -617,8 +638,15 @@ async function startServer() {
     const keepAlive = setInterval(() => res.write(' '), 15_000);
     // Stop if the client goes away. (Not req 'close': that fires once the upload has been read.)
     res.on('close', () => clearInterval(keepAlive));
-    const send = (body: unknown) => {
+    const track = trackRequest(req, res, 'Receipt scan');
+    const send = (body: Record<string, unknown>) => {
       clearInterval(keepAlive);
+      if (typeof body.error === 'string') {
+        track.fail(body.error);
+      } else {
+        const items = Array.isArray(body.items) ? (body.items as Array<{ is_food?: unknown }>) : [];
+        track.done(`${items.length} lines read, ${items.filter((i) => i.is_food).length} food items`);
+      }
       res.end(JSON.stringify(body));
     };
 
@@ -723,7 +751,14 @@ async function startServer() {
     const keepAlive = setInterval(() => res.write(': ping\n\n'), 15_000);
     res.on('close', () => clearInterval(keepAlive));
 
+    const track = trackRequest(req, res, 'Recipes');
     const sendEvent = (event: string, data: unknown) => {
+      if (event === 'done') {
+        const list = (data as { recipes?: unknown[] }).recipes ?? [];
+        track.done(`${list.length} recipe${list.length === 1 ? '' : 's'} suggested`);
+      } else if (event === 'error') {
+        track.fail(String((data as { error?: unknown }).error ?? 'Recipe request failed'));
+      }
       res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
     };
 
