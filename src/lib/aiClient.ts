@@ -1,96 +1,26 @@
 import type {
   ModelChoice,
-  OpenRouterAccountMeta,
   ProviderId,
   ProviderInfo,
-  ProviderModelOption,
   RawReceiptItem,
   RecipeSuggestion,
 } from '../types';
 
-// Held strictly in JS memory for the active browser session (never localStorage/sessionStorage)
-let openRouterSessionToken: string | null = null;
-
-export function setOpenRouterSessionToken(token: string | null) {
-  openRouterSessionToken = token;
-}
-
-function authHeaders(extra?: Record<string, string>): Record<string, string> {
-  const headers: Record<string, string> = { ...(extra || {}) };
-  if (openRouterSessionToken) {
-    headers.Authorization = `Bearer ${openRouterSessionToken}`;
-  }
-  return headers;
-}
+const JSON_HEADERS = { 'Content-Type': 'application/json' };
 
 export interface ProvidersResponse {
   providers: ProviderInfo[];
-  openrouterAccount: OpenRouterAccountMeta | null;
   defaultVision: ModelChoice;
   defaultRecipe: ModelChoice;
 }
 
+/** Which model the server uses by default (the app has no model picker). */
 export async function fetchProviders(): Promise<ProvidersResponse> {
-  const res = await fetch('/api/providers', {
-    headers: authHeaders(),
-  });
+  const res = await fetch('/api/providers');
   if (!res.ok) {
     throw new Error('Could not load available AI providers from the server.');
   }
   return res.json();
-}
-
-export async function startOpenRouterOAuth(): Promise<{
-  authUrl: string;
-  callbackUrl: string;
-}> {
-  const res = await fetch('/api/auth/openrouter/start', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-  });
-  if (!res.ok) {
-    throw new Error('Could not start OpenRouter sign-in. Please try again.');
-  }
-  return res.json();
-}
-
-export async function disconnectOpenRouter(): Promise<void> {
-  await fetch('/api/auth/openrouter/disconnect', {
-    method: 'POST',
-    headers: authHeaders(),
-  }).catch(() => {});
-  openRouterSessionToken = null;
-}
-
-export async function fetchOpenRouterModels(): Promise<ProviderModelOption[]> {
-  const res = await fetch('/api/openrouter/models', {
-    headers: authHeaders(),
-  });
-  if (!res.ok) {
-    return [];
-  }
-  const data = (await res.json()) as { models?: ProviderModelOption[] };
-  return Array.isArray(data.models) ? data.models : [];
-}
-
-export async function testModelConnection(choice: ModelChoice): Promise<{
-  ok: boolean;
-  provider?: ProviderId;
-  model?: string;
-  ms?: number;
-  reply?: string;
-  error?: string;
-}> {
-  const res = await fetch('/api/ai/test', {
-    method: 'POST',
-    headers: authHeaders({ 'Content-Type': 'application/json' }),
-    body: JSON.stringify(choice),
-  });
-  const data = await res.json();
-  if (!res.ok || !data.ok) {
-    return { ok: false, error: data.error || 'Model test failed.' };
-  }
-  return data;
 }
 
 export async function blobToBase64(blob: Blob): Promise<{ base64: string; mimeType: string }> {
@@ -131,7 +61,7 @@ export async function readReceiptWithAI(
   const { base64, mimeType } = await blobToBase64(blob);
   const res = await fetch('/api/ai/read-receipt', {
     method: 'POST',
-    headers: authHeaders({ 'Content-Type': 'application/json' }),
+    headers: JSON_HEADERS,
     body: JSON.stringify({
       provider: choice.provider,
       model: choice.model,
@@ -139,8 +69,9 @@ export async function readReceiptWithAI(
       mimeType,
     }),
   });
-  const data = await res.json();
-  if (!res.ok) {
+  const data = await res.json().catch(() => ({ error: `Server error (HTTP ${res.status}).` }));
+  // The server answers 200 immediately and reports late failures as {"error": ...}.
+  if (!res.ok || data.error) {
     throw new Error(data.error || 'Something went wrong reading the receipt.');
   }
   return data as ReadReceiptResponse;
@@ -166,7 +97,7 @@ export async function streamRecipesWithAI(
 }> {
   const res = await fetch('/api/ai/recipes', {
     method: 'POST',
-    headers: authHeaders({ 'Content-Type': 'application/json' }),
+    headers: JSON_HEADERS,
     body: JSON.stringify(payload),
   });
 

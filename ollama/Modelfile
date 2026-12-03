@@ -1,0 +1,17 @@
+# On-device model for Grocery AI.
+#
+# Setup (once):
+#   ollama pull qwen3-vl:4b-instruct
+#   ollama create grocery-vision -f ollama/Modelfile
+# Then set OLLAMA_MODEL=grocery-vision in .env and restart the server.
+#
+# Why the 4B model: on a 16 GB M2 it scored as well as the 8B model on the sample receipts
+# but runs ~4x faster (about 1 minute per receipt once warm) and needs ~2 GB less memory.
+#
+# Why a custom model: Ollama's default context window is small and silently truncates
+# longer prompts. On-device receipt reading uses two short prompts (server/localReceipt.ts),
+# each well under 8K tokens including the image and the reply. Keeping it at 8K (not more)
+# saves memory on a 16 GB laptop.
+
+FROM qwen3-vl:4b-instruct
+PARAMETER num_ctx 8192

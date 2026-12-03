@@ -6,6 +6,7 @@ export type FoodStage = 'past' | 'urgent' | 'expiring' | 'fresh';
 export type UrgencyTone = 'red' | 'amber' | 'green';
 
 export type ProviderId =
+  | 'ollama'
   | 'gemini'
   | 'openai'
   | 'anthropic'

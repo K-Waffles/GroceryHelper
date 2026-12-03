@@ -7,12 +7,16 @@ import { fileURLToPath } from 'node:url';
 import { createServer as createViteServer } from 'vite';
 import {
   extractJsonFromText,
+  getOllamaBaseUrl,
+  getOllamaModel,
   getProviderCatalog,
   invokeAI,
   sanitizeModelId,
+  validateCustomBaseUrl,
   type ProviderId,
   type ProviderModelOption,
 } from './server/aiRouter.ts';
+import { readReceiptLocal } from './server/localReceipt.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -31,6 +35,7 @@ const FK_PROMPT_LIST = FK.map((r, i) => `${i}|${r[0]}|${r[1]}`).join('\n');
 
 const ALLOWED_MIME_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
 const VALID_PROVIDERS = new Set<ProviderId>([
+  'ollama',
   'gemini',
   'openai',
   'anthropic',
@@ -93,6 +98,91 @@ function getOpenRouterSession(req: Request): OpenRouterSession | null {
   const token = authHeader.slice(7).trim();
   if (!token || token.length > 128) return null;
   return openRouterSessions.get(token) ?? null;
+}
+
+/* ---------- On-device model (Ollama) ---------- */
+
+/**
+ * Load the local model at startup, keep it in memory for an hour, then run one short scan
+ * of a sample receipt. The first image request after loading is several times slower
+ * (weights and the vision encoder are still being paged in), so we pay that cost here
+ * instead of during the user's first scan. Failures are only logged.
+ */
+function warmUpOllama(): void {
+  const model = getOllamaModel();
+  const base = getOllamaBaseUrl();
+  if (!model || !base) return;
+  const nativeApi = base.replace(/\/v1$/, '');
+  const t0 = Date.now();
+  fetch(`${nativeApi}/api/generate`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ model, keep_alive: '1h' }),
+  })
+    .then(async (r) => {
+      if (!r.ok) {
+        console.log(`Ollama could not load "${model}" (HTTP ${r.status}). Is the model downloaded?`);
+        return;
+      }
+      console.log(`On-device model "${model}" loaded via Ollama; warming up with a sample receipt...`);
+      const sample = path.resolve(__dirname, 'public/samples/receipt_A_harvest_lane.jpg');
+      await invokeAI({
+        provider: 'ollama',
+        model,
+        prompt: 'What is the store name on this receipt? Reply with the name only.',
+        image: { base64: fs.readFileSync(sample).toString('base64'), mimeType: 'image/jpeg' },
+        temperature: 0,
+      });
+      console.log(`On-device model ready (${Math.round((Date.now() - t0) / 1000)}s warm-up)`);
+    })
+    .catch(() => console.log('Ollama is not running. Open the Ollama app to use the on-device model.'));
+}
+
+/* ---------- Bring-your-own API key (per request) ---------- */
+
+const MAX_USER_KEY_LEN = 512;
+// Printable ASCII with no spaces: rejects pasted whitespace/newlines and anything header-unsafe.
+const USER_KEY_RE = /^[\x21-\x7E]+$/;
+
+interface RequestCredentials {
+  apiKeyOverride?: string;
+  baseUrlOverride?: string;
+  usingUserKey: boolean;
+}
+
+/**
+ * Work out which credentials to use for one AI call.
+ * Priority: the user's own pasted key (X-AI-Key header) > OpenRouter OAuth session > server .env secrets.
+ * Keys are used only for the outbound provider call and are never stored or logged.
+ */
+function resolveCredentials(
+  req: Request,
+  provider: ProviderId,
+  orSession: OpenRouterSession | null
+): RequestCredentials {
+  const rawKey = req.get('x-ai-key')?.trim() ?? '';
+  const userKey =
+    rawKey && rawKey.length <= MAX_USER_KEY_LEN && USER_KEY_RE.test(rawKey) ? rawKey : undefined;
+
+  if (provider === 'custom') {
+    const rawBase = req.get('x-ai-base-url')?.trim();
+    if (rawBase) {
+      if (!userKey) {
+        throw new Error('Add an API key for your custom endpoint in Settings > Your API keys.');
+      }
+      const baseUrl = validateCustomBaseUrl(rawBase);
+      if (!baseUrl) {
+        throw new Error('The custom base URL must be a public HTTPS address (e.g. https://api.together.xyz/v1).');
+      }
+      return { apiKeyOverride: userKey, baseUrlOverride: baseUrl, usingUserKey: true };
+    }
+  }
+
+  if (userKey) return { apiKeyOverride: userKey, usingUserKey: true };
+  if (provider === 'openrouter' && orSession) {
+    return { apiKeyOverride: orSession.apiKey, usingUserKey: false };
+  }
+  return { usingUserKey: false };
 }
 
 function safeJsonForInlineScript(obj: unknown): string {
@@ -476,7 +566,7 @@ async function startServer() {
         provider,
         model,
         prompt: 'Reply with only the word OK.',
-        apiKeyOverride: provider === 'openrouter' ? orSession?.apiKey : undefined,
+        ...resolveCredentials(req, provider, orSession),
       });
       res.json({
         ok: true,
@@ -516,14 +606,44 @@ async function startServer() {
     const model = sanitizeModelId(req.body?.model, info.defaultVisionModel);
     const t0 = Date.now();
 
+    // Scans can take over a minute (on-device models, or several people queued), and proxies
+    // such as Cloudflare tunnels give up if no response starts within 100 seconds. So send the
+    // headers now and a space every 15 seconds while waiting; JSON parsers ignore leading
+    // whitespace. From here on, failures are reported as {"error": ...} in the body.
+    res.status(200);
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.write(' '); // sends the headers right away (flushHeaders alone does not, behind some proxies)
+    const keepAlive = setInterval(() => res.write(' '), 15_000);
+    // Stop if the client goes away. (Not req 'close': that fires once the upload has been read.)
+    res.on('close', () => clearInterval(keepAlive));
+    const send = (body: unknown) => {
+      clearInterval(keepAlive);
+      res.end(JSON.stringify(body));
+    };
+
     try {
+      if (provider === 'ollama') {
+        // Two short steps instead of one 12K-token prompt; see server/localReceipt.ts.
+        const local = await readReceiptLocal({ model, image: { base64: imageBase64, mimeType }, fk: FK });
+        send({
+          store: local.store,
+          purchase_date: local.purchase_date,
+          items: local.items,
+          providerUsed: 'ollama',
+          modelUsed: local.modelUsed,
+          seconds: Math.max(1, Math.round((Date.now() - t0) / 1000)),
+        });
+        return;
+      }
+
       const result = await invokeAI({
         provider,
         model,
         prompt: buildReceiptPrompt(),
         image: { base64: imageBase64, mimeType },
         jsonMode: true,
-        apiKeyOverride: provider === 'openrouter' ? orSession?.apiKey : undefined,
+        ...resolveCredentials(req, provider, orSession),
       });
 
       const parsed = extractJsonFromText(result.text) as {
@@ -533,13 +653,13 @@ async function startServer() {
       };
 
       if (!parsed || !Array.isArray(parsed.items)) {
-        res.status(502).json({
+        send({
           error: 'The AI model returned an unexpected receipt structure. Try again or pick another vision model.',
         });
         return;
       }
 
-      res.json({
+      send({
         store: typeof parsed.store === 'string' ? parsed.store : 'Unknown store',
         purchase_date: typeof parsed.purchase_date === 'string' ? parsed.purchase_date : null,
         items: parsed.items,
@@ -549,7 +669,7 @@ async function startServer() {
       });
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Something went wrong reading the receipt.';
-      res.status(502).json({ error: msg });
+      send({ error: msg });
     }
   });
 
@@ -596,7 +716,12 @@ async function startServer() {
     res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
     res.setHeader('Cache-Control', 'no-cache, no-transform');
     res.setHeader('Connection', 'keep-alive');
-    res.flushHeaders?.();
+    // Start the stream now and send an SSE comment every 15s until the model starts writing,
+    // so proxies like Cloudflare (100s limit) don't drop requests waiting behind other scans.
+    // The client ignores comment lines.
+    res.write(': connected\n\n');
+    const keepAlive = setInterval(() => res.write(': ping\n\n'), 15_000);
+    res.on('close', () => clearInterval(keepAlive));
 
     const sendEvent = (event: string, data: unknown) => {
       res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
@@ -608,7 +733,7 @@ async function startServer() {
         model,
         prompt: buildRecipePrompt(soon, rest, diets, dislikes, fresh),
         jsonMode: true,
-        apiKeyOverride: provider === 'openrouter' ? orSession?.apiKey : undefined,
+        ...resolveCredentials(req, provider, orSession),
         onChunk: (chunk) => {
           sendEvent('chunk', { text: chunk });
         },
@@ -672,6 +797,7 @@ async function startServer() {
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`Grocery AI server listening on http://localhost:${PORT}`);
+    warmUpOllama();
   });
 }
 

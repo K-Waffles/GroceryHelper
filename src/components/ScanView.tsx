@@ -11,27 +11,13 @@ import {
   rangeText,
   rowExpiry,
 } from '../lib/foodkeeper';
-import type {
-  ModelChoice,
-  ProviderInfo,
-  ProviderModelOption,
-  ReviewRow,
-  SampleReceipt,
-  ScanSession,
-  StorageZone,
-} from '../types';
-import { ModelPickerInline } from './ModelPickerInline';
+import type { ReviewRow, SampleReceipt, ScanSession, StorageZone } from '../types';
 
 interface ScanViewProps {
   scan: ScanSession | null;
   todayIso: string;
-  providers: ProviderInfo[];
-  openRouterModels: ProviderModelOption[];
-  openRouterConnected: boolean;
-  visionModel: ModelChoice;
-  onChangeVisionModel: (next: ModelChoice) => void;
-  onConnectOpenRouter: () => void;
-  onOpenSettings: () => void;
+  /** False when the server has no working AI model. */
+  aiReady: boolean;
   onPickFile: (file: File) => void;
   onPickSample: (sample: SampleReceipt) => void;
   onToggleDateToday: (checked: boolean) => void;
@@ -45,13 +31,7 @@ interface ScanViewProps {
 export function ScanView({
   scan,
   todayIso,
-  providers,
-  openRouterModels,
-  openRouterConnected,
-  visionModel,
-  onChangeVisionModel,
-  onConnectOpenRouter,
-  onOpenSettings,
+  aiReady,
   onPickFile,
   onPickSample,
   onToggleDateToday,
@@ -62,8 +42,6 @@ export function ScanView({
   onResetScan,
 }: ScanViewProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const selectedProvider = providers.find((p) => p.id === visionModel.provider);
-  const aiReady = Boolean(selectedProvider?.configured);
 
   if (scan && scan.phase === 'review' && scan.rows) {
     const purchaseDate = scan.dateToday ? todayIso : scan.purchase || todayIso;
@@ -79,7 +57,7 @@ export function ScanView({
                 Golden-set test · Sample {scan.sampleId}
               </h2>
               <span className="text-xs font-mono text-[#52605A]">
-                {scan.model} · logged in Settings › Test log
+                Logged in Settings › Test log
               </span>
             </div>
 
@@ -155,7 +133,7 @@ export function ScanView({
               </span>
               <span className="mx-1.5" aria-hidden="true">·</span>
               <span className="font-mono text-[#166534]">
-                {scan.simulated ? 'Answer key (simulated)' : scan.model}
+                {scan.simulated ? 'Answer key (simulated)' : 'Read by AI'}
               </span>
             </div>
           </div>
@@ -348,22 +326,10 @@ export function ScanView({
         <div>
           <h1 className="text-xl font-bold tracking-tight text-[#111815]">Scan a receipt</h1>
           <p className="mt-1 text-sm text-[#52605A]">
-            Upload a receipt photo or pick a golden-set test sample. Your chosen AI model reads the
-            items, you verify them, and USDA FoodKeeper sets every use-by date.
+            Upload a receipt photo or pick a golden-set test sample. The AI reads the items, you
+            verify them, and USDA FoodKeeper sets every use-by date.
           </p>
         </div>
-
-        <ModelPickerInline
-          label="Vision model"
-          task="vision"
-          value={visionModel}
-          providers={providers}
-          openRouterModels={openRouterModels}
-          openRouterConnected={openRouterConnected}
-          onChange={onChangeVisionModel}
-          onConnectOpenRouter={onConnectOpenRouter}
-          onOpenSettings={onOpenSettings}
-        />
 
         <input
           ref={fileInputRef}
@@ -466,9 +432,9 @@ export function ScanView({
 
         {!aiReady && (
           <div className="rounded-lg border border-[#FCD34D] bg-[#FFFBEB] px-4 py-3 text-xs text-[#92400E]">
-            The selected provider ({selectedProvider?.name}) needs its server secret (
-            <code className="font-mono">{selectedProvider?.envVar}</code>) configured in Settings ›
-            Secrets. Switch to a ready provider above or use “Fill from answer key” to demo.
+            The AI isn’t available right now. Make sure the Ollama app is open on the computer
+            running Grocery AI, then restart the server. You can still use “Fill from answer key”
+            to demo.
           </div>
         )}
 
@@ -480,8 +446,8 @@ export function ScanView({
             <Loader2 className="w-4 h-4 animate-spin shrink-0" aria-hidden="true" />
             <div>
               <div className="font-semibold">
-                {visionModel.model} is reading the receipt and matching each item to USDA
-                FoodKeeper…
+                Reading the receipt and matching each item to USDA FoodKeeper… This usually takes
+                about a minute.
               </div>
               <div className="mt-0.5 text-[#166534]">
                 Next: you review and edit the list before anything is saved.

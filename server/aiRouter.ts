@@ -1,6 +1,7 @@
 import { GoogleGenAI } from '@google/genai';
 
 export type ProviderId =
+  | 'ollama'
   | 'gemini'
   | 'openai'
   | 'anthropic'
@@ -87,13 +88,53 @@ export function sanitizeModelId(model: unknown, fallback: string): string {
   return trimmed;
 }
 
+const DEFAULT_OLLAMA_BASE_URL = 'http://localhost:11434/v1';
+
+/**
+ * Base URL of the local Ollama server's OpenAI-compatible API.
+ * Comes only from the server's .env (never from users), so localhost is allowed here.
+ */
+export function getOllamaBaseUrl(): string | null {
+  const raw = process.env.OLLAMA_BASE_URL?.trim() || DEFAULT_OLLAMA_BASE_URL;
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    return parsed.origin + parsed.pathname.replace(/\/+$/, '');
+  } catch {
+    return null;
+  }
+}
+
+export function getOllamaModel(): string | null {
+  const raw = process.env.OLLAMA_MODEL?.trim();
+  if (!raw) return null;
+  const clean = sanitizeModelId(raw, '');
+  return clean || null;
+}
+
 export function getProviderCatalog(overrides?: { openrouterConnected?: boolean }): ProviderInfo[] {
+  const ollamaModel = getOllamaModel();
   const customBase = validateCustomBaseUrl(process.env.CUSTOM_AI_BASE_URL);
   const customConfigured = Boolean(customBase && hasEnv('CUSTOM_AI_API_KEY'));
   const customDefaultModel = sanitizeModelId(process.env.CUSTOM_AI_MODEL, 'gpt-4o-mini');
   const customName = (process.env.CUSTOM_AI_NAME || '').trim() || 'Custom OpenAI-Compatible';
 
   return [
+    // Listed first so it becomes the default whenever it is configured.
+    {
+      id: 'ollama',
+      name: 'On-device (Ollama)',
+      protocol: 'Local open-weight model',
+      envVar: 'OLLAMA_MODEL',
+      configured: Boolean(ollamaModel && getOllamaBaseUrl()),
+      defaultVisionModel: ollamaModel ?? '',
+      defaultRecipeModel: ollamaModel ?? '',
+      description:
+        'Runs an open-weight model on this computer with Ollama. Free and private, with no sign-in or API key.',
+      models: ollamaModel
+        ? [{ id: ollamaModel, label: ollamaModel, supportsVision: true, note: 'Local · free' }]
+        : [],
+    },
     {
       id: 'gemini',
       name: 'Google Gemini',
@@ -219,7 +260,14 @@ export interface AICallOptions {
   systemInstruction?: string;
   image?: { base64: string; mimeType: string };
   jsonMode?: boolean;
+  /** API key supplied for this request (a user's own key, or an OpenRouter OAuth session key). */
   apiKeyOverride?: string;
+  /** User-supplied base URL for the custom provider. Must already be validated with validateCustomBaseUrl. */
+  baseUrlOverride?: string;
+  /** True when apiKeyOverride is the user's own pasted key (changes the wording of auth errors). */
+  usingUserKey?: boolean;
+  /** Sampling temperature; omitted means the provider's default. */
+  temperature?: number;
   onChunk?: (text: string) => void;
 }
 
@@ -236,9 +284,20 @@ const OPENAI_COMPAT_ENDPOINTS: Partial<Record<ProviderId, { baseUrl: string; env
   mistral: { baseUrl: 'https://api.mistral.ai/v1', envVar: 'MISTRAL_API_KEY' },
 };
 
-function createFriendlyProviderError(provider: ProviderId, status: number, rawMessage: string): Error {
+function createFriendlyProviderError(
+  provider: ProviderId,
+  status: number,
+  rawMessage: string,
+  usingUserKey = false
+): Error {
   const clean = rawMessage.slice(0, 260);
   if (status === 401 || status === 403 || /API_KEY_INVALID|PERMISSION_DENIED|invalid_api_key/i.test(clean)) {
+    if (usingUserKey) {
+      const info = getProviderCatalog().find((p) => p.id === provider);
+      return new Error(
+        `${info?.name ?? provider} rejected the API key you entered. Check it in Settings > Your API keys.`
+      );
+    }
     if (provider === 'gemini') {
       return new Error('Gemini API key was rejected. Check GEMINI_API_KEY in Settings > Secrets.');
     }
@@ -255,9 +314,9 @@ function createFriendlyProviderError(provider: ProviderId, status: number, rawMe
 }
 
 async function callGemini(opts: AICallOptions): Promise<AICallResult> {
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  const apiKey = opts.apiKeyOverride?.trim() || process.env.GEMINI_API_KEY?.trim();
   if (!apiKey || apiKey.startsWith('MY_')) {
-    throw new Error('GEMINI_API_KEY is not configured on the server. Set it in Settings > Secrets.');
+    throw new Error('Google Gemini needs an API key. Paste yours in Settings > Your API keys.');
   }
 
   const ai = new GoogleGenAI({
@@ -318,14 +377,14 @@ async function callGemini(opts: AICallOptions): Promise<AICallResult> {
     };
   } catch (err: unknown) {
     const e = err as { status?: number; message?: string };
-    throw createFriendlyProviderError('gemini', e?.status ?? 500, e?.message ?? String(err));
+    throw createFriendlyProviderError('gemini', e?.status ?? 500, e?.message ?? String(err), opts.usingUserKey);
   }
 }
 
 async function callAnthropic(opts: AICallOptions): Promise<AICallResult> {
-  const apiKey = process.env.ANTHROPIC_API_KEY?.trim();
+  const apiKey = opts.apiKeyOverride?.trim() || process.env.ANTHROPIC_API_KEY?.trim();
   if (!apiKey) {
-    throw new Error('ANTHROPIC_API_KEY is not configured. Add it in Settings > Secrets to use Claude models.');
+    throw new Error('Anthropic Claude needs an API key. Paste yours in Settings > Your API keys.');
   }
 
   const content: Array<Record<string, unknown>> = [];
@@ -363,7 +422,7 @@ async function callAnthropic(opts: AICallOptions): Promise<AICallResult> {
 
   if (!res.ok) {
     const errBody = await res.text().catch(() => '');
-    throw createFriendlyProviderError('anthropic', res.status, errBody);
+    throw createFriendlyProviderError('anthropic', res.status, errBody, opts.usingUserKey);
   }
 
   if (opts.onChunk && res.body) {
@@ -407,13 +466,28 @@ async function callOpenAICompatible(opts: AICallOptions): Promise<AICallResult> 
   let baseUrl: string;
   let apiKey: string | undefined;
 
-  if (opts.provider === 'custom') {
+  if (opts.provider === 'ollama') {
+    const local = getOllamaBaseUrl();
+    if (!local || !getOllamaModel()) {
+      throw new Error('The on-device model is not set up. Set OLLAMA_MODEL in .env and restart the server.');
+    }
+    baseUrl = local;
+    apiKey = 'ollama'; // Ollama ignores the key, but the OpenAI-compatible API expects one.
+  } else if (opts.provider === 'custom' && opts.baseUrlOverride) {
+    // User-supplied endpoint: only ever send the user's own key there, never the server's secret.
+    const valid = validateCustomBaseUrl(opts.baseUrlOverride);
+    if (!valid) {
+      throw new Error('The custom base URL must be a public HTTPS address (e.g. https://api.together.xyz/v1).');
+    }
+    baseUrl = valid;
+    apiKey = opts.apiKeyOverride?.trim();
+  } else if (opts.provider === 'custom') {
     const valid = validateCustomBaseUrl(process.env.CUSTOM_AI_BASE_URL);
     if (!valid) {
       throw new Error('CUSTOM_AI_BASE_URL must be a valid public HTTPS endpoint configured on the server.');
     }
     baseUrl = valid;
-    apiKey = process.env.CUSTOM_AI_API_KEY?.trim();
+    apiKey = opts.apiKeyOverride?.trim() || process.env.CUSTOM_AI_API_KEY?.trim();
   } else {
     const cfg = OPENAI_COMPAT_ENDPOINTS[opts.provider];
     if (!cfg) throw new Error(`Unsupported provider: ${opts.provider}`);
@@ -423,10 +497,10 @@ async function callOpenAICompatible(opts: AICallOptions): Promise<AICallResult> 
 
   if (!apiKey) {
     if (opts.provider === 'openrouter') {
-      throw new Error('Connect your OpenRouter account first (or configure OPENROUTER_API_KEY on the server).');
+      throw new Error('OpenRouter needs an API key. Paste yours in Settings > Your API keys, or sign in with OpenRouter.');
     }
     const info = getProviderCatalog().find((p) => p.id === opts.provider);
-    throw new Error(`${info?.name ?? opts.provider} is not configured. Add ${info?.envVar ?? 'its API key'} in Settings > Secrets.`);
+    throw new Error(`${info?.name ?? opts.provider} needs an API key. Paste yours in Settings > Your API keys.`);
   }
 
   const userContent: Array<Record<string, unknown>> | string = opts.image
@@ -445,11 +519,17 @@ async function callOpenAICompatible(opts: AICallOptions): Promise<AICallResult> 
   }
   messages.push({ role: 'user', content: userContent });
 
+  // Local models can take minutes; streaming makes headers arrive immediately so Node's
+  // 5-minute response-header timeout never fires. Chunks are still assembled into full text.
+  const shouldStream = Boolean(opts.onChunk) || opts.provider === 'ollama';
   const body: Record<string, unknown> = {
     model: opts.model,
     messages,
-    stream: Boolean(opts.onChunk),
+    stream: shouldStream,
   };
+  if (typeof opts.temperature === 'number') {
+    body.temperature = opts.temperature;
+  }
 
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
@@ -461,18 +541,26 @@ async function callOpenAICompatible(opts: AICallOptions): Promise<AICallResult> 
   }
 
   const endpoint = `${baseUrl}/chat/completions`;
-  const res = await fetch(endpoint, {
-    method: 'POST',
-    headers,
-    body: JSON.stringify(body),
-  });
+  let res: Response;
+  try {
+    res = await fetch(endpoint, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(body),
+    });
+  } catch (err: unknown) {
+    if (opts.provider === 'ollama') {
+      throw new Error('Could not reach Ollama on this computer. Open the Ollama app and try again.');
+    }
+    throw err;
+  }
 
   if (!res.ok) {
     const errBody = await res.text().catch(() => '');
-    throw createFriendlyProviderError(opts.provider, res.status, errBody);
+    throw createFriendlyProviderError(opts.provider, res.status, errBody, opts.usingUserKey);
   }
 
-  if (opts.onChunk && res.body) {
+  if (shouldStream && res.body) {
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
     let buffer = '';
@@ -493,7 +581,7 @@ async function callOpenAICompatible(opts: AICallOptions): Promise<AICallResult> 
           const delta = parsed?.choices?.[0]?.delta?.content;
           if (typeof delta === 'string' && delta) {
             full += delta;
-            opts.onChunk(delta);
+            opts.onChunk?.(delta);
           }
         } catch {
           // ignore non-JSON SSE lines
