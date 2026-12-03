@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Grocery AI</title>
+<meta name="description" content="Opens Grocery AI, the app that turns grocery receipts into an eat-this-first list.">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🥦</text></svg>">
+<style>
+  :root {
+    --bg: #f6f8f7; --card: #ffffff; --text: #111815; --muted: #5b6862; --line: #e3e8e5;
+    --accent: #166534; --accent-text: #ffffff; --warn: #b45309; --bad: #b91c1c;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0f1412; --card: #171d1a; --text: #e7ece9; --muted: #98a59f; --line: #29322e;
+      --accent: #4ade80; --accent-text: #0f1412; --warn: #fbbf24; --bad: #f87171;
+    }
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body { margin: 0; background: var(--bg); color: var(--text); display: grid; place-items: center;
+    font: 16px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; padding: 24px 16px; }
+  main { width: 100%; max-width: 420px; background: var(--card); border: 1px solid var(--line);
+    border-radius: 18px; padding: 32px 24px; text-align: center; }
+  .logo { font-size: 44px; line-height: 1; }
+  h1 { margin: 12px 0 4px; font-size: 24px; letter-spacing: -0.01em; }
+  .tagline { margin: 0 0 24px; color: var(--muted); font-size: 15px; }
+  .status { font-size: 17px; font-weight: 600; margin: 0; }
+  .detail { margin: 8px 0 0; color: var(--muted); font-size: 14px; }
+  .spinner { width: 28px; height: 28px; margin: 0 auto 14px; border-radius: 50%;
+    border: 3px solid var(--line); border-top-color: var(--accent); animation: spin 0.9s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  @media (prefers-reduced-motion: reduce) { .spinner { animation-duration: 3s; } }
+  .actions { margin-top: 22px; display: grid; gap: 10px; }
+  a.button, button { display: block; width: 100%; padding: 13px 16px; border-radius: 12px; font: inherit;
+    font-weight: 600; font-size: 16px; text-decoration: none; cursor: pointer; border: 1px solid var(--line);
+    background: var(--bg); color: var(--text); }
+  a.button.primary, button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
+  .hidden { display: none !important; }
+  .warn { color: var(--warn); } .bad { color: var(--bad); }
+  footer { margin-top: 22px; color: var(--muted); font-size: 12px; }
+</style>
+</head>
+<body>
+<main>
+  <div class="logo" aria-hidden="true">🥦</div>
+  <h1>Grocery AI</h1>
+  <p class="tagline">Snap a receipt, get an eat-this-first list.</p>
+
+  <div id="spinner" class="spinner" aria-hidden="true"></div>
+  <p class="status" id="status" role="status" aria-live="polite">Finding Grocery AI…</p>
+  <p class="detail" id="detail"></p>
+
+  <div class="actions">
+    <a class="button primary hidden" id="open" href="#">Open Grocery AI</a>
+    <button type="button" class="hidden" id="retry">Try again</button>
+  </div>
+
+  <footer id="footer">Grocery AI runs on a laptop. This page always points to its current address.</footer>
+</main>
+
+<script>
+  // The laptop running Grocery AI posts its current address to this gist whenever it starts.
+  const LINK_FILE = 'https://gist.githubusercontent.com/K-Waffles/98a0ef9266d2e2572d2e0d3030d6194b/raw/grocery-ai-link.json';
+  const RETRY_SECONDS = 15;
+
+  const $ = (id) => document.getElementById(id);
+  let retryTimer = null;
+
+  function show({ status, detail = '', tone = '', busy = false, openUrl = null, retry = false }) {
+    $('status').textContent = status;
+    $('status').className = 'status' + (tone ? ' ' + tone : '');
+    $('detail').textContent = detail;
+    $('spinner').classList.toggle('hidden', !busy);
+    $('open').classList.toggle('hidden', !openUrl);
+    if (openUrl) $('open').href = openUrl;
+    $('retry').classList.toggle('hidden', !retry);
+  }
+
+  function ago(iso) {
+    const mins = Math.round((Date.now() - new Date(iso)) / 60000);
+    if (!isFinite(mins)) return '';
+    if (mins < 2) return 'just now';
+    if (mins < 90) return mins + ' minutes ago';
+    const hours = Math.round(mins / 60);
+    if (hours < 36) return hours + ' hours ago';
+    return new Date(iso).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+  }
+
+  // Does anything answer at that address? A no-cors request can't read the reply, but it only
+  // succeeds if the server is reachable, which is all we need to know.
+  async function isUp(url) {
+    try {
+      await fetch(url.replace(/\/$/, '') + '/api/providers', {
+        mode: 'no-cors', cache: 'no-store', signal: AbortSignal.timeout(8000),
+      });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  function scheduleRetry() {
+    clearTimeout(retryTimer);
+    retryTimer = setTimeout(check, RETRY_SECONDS * 1000);
+  }
+
+  async function check() {
+    clearTimeout(retryTimer);
+    show({ status: 'Finding Grocery AI…', busy: true });
+    let info;
+    try {
+      // The timestamp skips GitHub's 5-minute cache so a fresh address is picked up right away.
+      const res = await fetch(LINK_FILE + '?t=' + Date.now(), { cache: 'no-store' });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      info = await res.json();
+    } catch {
+      show({ status: 'Couldn’t check whether Grocery AI is running.', detail: 'Check your internet connection and try again.', tone: 'bad', retry: true });
+      return;
+    }
+
+    const url = typeof info.url === 'string' && /^https:\/\/[a-z0-9-]+\.trycloudflare\.com\/?$/i.test(info.url) ? info.url : null;
+    if (info.status !== 'online' || !url) {
+      show({
+        status: 'Grocery AI isn’t running right now.',
+        detail: (info.updatedAt ? 'Last online ' + ago(info.updatedAt) + '. ' : '') + 'This page checks again automatically.',
+        tone: 'warn', retry: true,
+      });
+      scheduleRetry();
+      return;
+    }
+
+    show({ status: 'Connecting…', busy: true });
+    if (await isUp(url)) {
+      show({ status: 'Opening Grocery AI…', busy: true, openUrl: url });
+      location.replace(url);
+      return;
+    }
+    show({
+      status: 'Grocery AI isn’t responding.',
+      detail: 'The laptop running it may be asleep or offline. This page keeps trying.',
+      tone: 'warn', openUrl: url, retry: true,
+    });
+    scheduleRetry();
+  }
+
+  $('retry').addEventListener('click', check);
+  check();
+</script>
+</body>
+</html>
