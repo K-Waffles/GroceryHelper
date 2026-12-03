@@ -1,5 +1,13 @@
-import { useRef } from 'react';
-import { Upload, Loader2, RotateCcw, CheckCircle2, AlertTriangle } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  Camera,
+  CheckCircle2,
+  Circle,
+  Loader2,
+  RotateCcw,
+  Upload,
+} from 'lucide-react';
 import { foodLook } from '../lib/foodFacts';
 import {
   FK,
@@ -13,11 +21,70 @@ import {
 } from '../lib/foodkeeper';
 import type { ReviewRow, SampleReceipt, ScanSession, StorageZone } from '../types';
 
+const SCAN_STEPS: Array<{ id: NonNullable<ScanSession['step']>; label: string }> = [
+  { id: 'sending', label: 'Sending your photo' },
+  { id: 'reading', label: 'Reading the receipt' },
+  { id: 'matching', label: 'Looking up how long each food keeps' },
+];
+
+/** Live step list and timer while a receipt is being read. */
+function ScanProgress({ step, startedAt }: { step: ScanSession['step']; startedAt?: number }) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const id = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, []);
+  const seconds = startedAt ? Math.max(0, Math.floor((now - startedAt) / 1000)) : 0;
+  const current = SCAN_STEPS.findIndex((s) => s.id === step);
+
+  return (
+    <div
+      aria-live="polite"
+      className="rounded-lg border border-[#BBF7D0] bg-[#F0FDF4] px-4 py-3.5 text-sm text-[#14532D]"
+    >
+      <div className="flex items-baseline justify-between gap-3">
+        <span className="font-semibold">Reading your receipt…</span>
+        <span className="font-mono tabular-nums text-xs text-[#166534]">
+          {Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, '0')}
+        </span>
+      </div>
+      <ol className="mt-2.5 space-y-1.5">
+        {SCAN_STEPS.map((s, idx) => {
+          const state = idx < current ? 'done' : idx === current ? 'active' : 'todo';
+          return (
+            <li
+              key={s.id}
+              className={`flex items-center gap-2 ${state === 'todo' ? 'text-[#5B6862]' : ''} ${
+                state === 'active' ? 'font-semibold' : ''
+              }`}
+            >
+              {state === 'done' ? (
+                <CheckCircle2 className="w-4 h-4 shrink-0 text-[#15803D]" aria-hidden="true" />
+              ) : state === 'active' ? (
+                <Loader2 className="w-4 h-4 shrink-0 animate-spin" aria-hidden="true" />
+              ) : (
+                <Circle className="w-4 h-4 shrink-0 text-[#A7B3AD]" aria-hidden="true" />
+              )}
+              <span>{s.label}</span>
+            </li>
+          );
+        })}
+      </ol>
+      <p className="mt-3 text-xs text-[#166534]">
+        Usually about a minute. Keep this page open: locking your phone or switching apps stops
+        the scan. Next, you’ll check the list before anything is saved.
+      </p>
+    </div>
+  );
+}
+
 interface ScanViewProps {
   scan: ScanSession | null;
   todayIso: string;
   /** False when the server has no working AI model. */
   aiReady: boolean;
+  /** Demo mode shows the sample receipts and the answer-key shortcut. */
+  demo: boolean;
   onPickFile: (file: File) => void;
   onPickSample: (sample: SampleReceipt) => void;
   onToggleDateToday: (checked: boolean) => void;
@@ -32,6 +99,7 @@ export function ScanView({
   scan,
   todayIso,
   aiReady,
+  demo,
   onPickFile,
   onPickSample,
   onToggleDateToday,
@@ -165,7 +233,7 @@ export function ScanView({
                     />
 
                     <div className="min-w-0 flex-1 space-y-2.5">
-                      <div className="text-[11px] font-mono text-[#52605A]">
+                      <div className="text-xs font-mono text-[#52605A]">
                         Receipt: {row.line}
                         {!row.include && row.reason ? ` · skipped (${row.reason})` : ''}
                       </div>
@@ -326,8 +394,8 @@ export function ScanView({
         <div>
           <h1 className="text-xl font-bold tracking-tight text-[#111815]">Scan a receipt</h1>
           <p className="mt-1 text-sm text-[#52605A]">
-            Upload a receipt photo or pick a golden-set test sample. The AI reads the items, you
-            verify them, and USDA FoodKeeper sets every use-by date.
+            Take a photo of your grocery receipt. The AI reads the items, you check the list, and
+            each food gets a use-by date from USDA food-storage guidelines.
           </p>
         </div>
 
@@ -365,24 +433,58 @@ export function ScanView({
               : 'border-[#CFD8D3] bg-[#F8FAF9] hover:border-[#166534] hover:bg-[#F3F8F5]'
           }`}
         >
-          <Upload className="w-6 h-6 text-[#166534] mx-auto" aria-hidden="true" />
+          <Camera className="w-7 h-7 text-[#166534] mx-auto sm:hidden" aria-hidden="true" />
+          <Upload className="w-6 h-6 text-[#166534] mx-auto hidden sm:block" aria-hidden="true" />
           <div className="mt-2.5 text-sm font-semibold text-[#111815]">
-            {scan && !scan.sampleId
-              ? 'Receipt photo selected · click to choose another'
-              : 'Click to upload a receipt photo, or drop it here'}
+            {scan && !scan.sampleId ? (
+              <>
+                <span className="sm:hidden">Photo added · tap to retake</span>
+                <span className="hidden sm:inline">Receipt photo selected · click to choose another</span>
+              </>
+            ) : (
+              <>
+                <span className="sm:hidden">Take a photo of your receipt</span>
+                <span className="hidden sm:inline">Click to upload a receipt photo, or drop it here</span>
+              </>
+            )}
           </div>
           <div className="mt-1 text-xs text-[#52605A]">
-            JPG, PNG, or WebP up to 20 MB · photos are never stored after scanning
+            <span className="sm:hidden">Or choose one from your photos · </span>
+            Photos are never stored after scanning
           </div>
         </div>
 
+        {/* Phones: preview right under the upload box (wider screens use the side panel) */}
+        {scan && (
+          <div className="lg:hidden space-y-2">
+            <div className="overflow-hidden rounded-lg border border-[#E4E8E6] bg-[#F8FAF9]">
+              <img
+                src={scan.url}
+                alt="Selected grocery receipt"
+                referrerPolicy="no-referrer"
+                className="w-full max-h-72 object-contain mx-auto"
+              />
+            </div>
+            {scan.sampleId && (
+              <label className="flex items-start gap-2 text-sm text-[#33413B] cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={scan.dateToday}
+                  onChange={(e) => onToggleDateToday(e.target.checked)}
+                  className="mt-0.5 w-4 h-4 accent-[#166534] rounded cursor-pointer"
+                />
+                <span>Demo: treat today ({niceDate(todayIso)}) as the purchase date</span>
+              </label>
+            )}
+          </div>
+        )}
+
+        {demo && (
         <div>
-          <h2 className="text-sm font-bold text-[#111815]">
-            Or test with a golden-set sample receipt
-          </h2>
+          <h2 className="text-sm font-bold text-[#111815]">Try a sample receipt</h2>
           <p className="mt-0.5 text-xs text-[#52605A]">
-            AI reads of sample receipts are scored automatically against answer keys in Settings ›
-            Test log so you can benchmark models.
+            Demo mode · these receipts have known answers, so each scan gets an accuracy score
+            (saved in Settings › Test log).
           </p>
 
           <div className="mt-3 grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -411,7 +513,7 @@ export function ScanView({
                   <div className="mt-2 text-xs font-semibold text-[#111815]">
                     {s.id} · {s.short}
                   </div>
-                  <div className="mt-0.5 text-[11px] text-[#52605A] line-clamp-2">
+                  <div className="mt-0.5 text-xs text-[#52605A] line-clamp-2">
                     {s.key.difficulty}
                   </div>
                 </button>
@@ -419,6 +521,7 @@ export function ScanView({
             })}
           </div>
         </div>
+        )}
 
         {scan?.error && (
           <div
@@ -433,28 +536,11 @@ export function ScanView({
         {!aiReady && (
           <div className="rounded-lg border border-[#FCD34D] bg-[#FFFBEB] px-4 py-3 text-xs text-[#92400E]">
             The AI isn’t available right now. Make sure the Ollama app is open on the computer
-            running Grocery AI, then restart the server. You can still use “Fill from answer key”
-            to demo.
+            running Grocery AI.
           </div>
         )}
 
-        {scan?.phase === 'reading' && (
-          <div
-            aria-live="polite"
-            className="rounded-lg border border-[#BBF7D0] bg-[#F0FDF4] px-4 py-3.5 text-xs text-[#14532D] flex items-center gap-3"
-          >
-            <Loader2 className="w-4 h-4 animate-spin shrink-0" aria-hidden="true" />
-            <div>
-              <div className="font-semibold">
-                Reading the receipt and matching each item to USDA FoodKeeper… This usually takes
-                about a minute.
-              </div>
-              <div className="mt-0.5 text-[#166534]">
-                Next: you review and edit the list before anything is saved.
-              </div>
-            </div>
-          </div>
-        )}
+        {scan?.phase === 'reading' && <ScanProgress step={scan.step} startedAt={scan.startedAt} />}
 
         <div className="flex flex-wrap items-center gap-3 pt-1">
           <button
@@ -466,21 +552,21 @@ export function ScanView({
             {scan?.phase === 'reading' ? 'Reading receipt…' : 'Read receipt with AI'}
           </button>
 
-          {scan?.sampleId && (
+          {demo && scan?.sampleId && (
             <button
               type="button"
               disabled={scan.phase === 'reading'}
               onClick={onFillFromKey}
               className="px-4 py-2.5 rounded-lg border border-[#D4DBD7] bg-white text-sm font-medium text-[#111815] hover:bg-[#F1F5F3] disabled:opacity-45 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
-              Fill from answer key (no AI)
+              Use answer key (skip AI)
             </button>
           )}
         </div>
       </section>
 
       {/* Right column: Receipt preview */}
-      <aside className="rounded-xl border border-[#E4E8E6] bg-white p-5">
+      <aside className="hidden lg:block rounded-xl border border-[#E4E8E6] bg-white p-5">
         <h2 className="text-sm font-bold text-[#111815]">Selected receipt preview</h2>
         {scan ? (
           <div className="mt-3 space-y-3">
@@ -507,7 +593,9 @@ export function ScanView({
           </div>
         ) : (
           <div className="mt-3 rounded-lg border border-dashed border-[#E4E8E6] bg-[#F8FAF9] px-4 py-12 text-center text-xs text-[#52605A]">
-            Upload a receipt photo or select Sample A, B, or C to preview it here.
+            {demo
+              ? 'Upload a receipt photo or select Sample A, B, or C to preview it here.'
+              : 'Upload a receipt photo to preview it here.'}
           </div>
         )}
       </aside>

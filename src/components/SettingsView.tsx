@@ -75,7 +75,8 @@ export function SettingsView({
         </div>
       </section>
 
-      {/* Golden-set test log */}
+      {/* Test log of sample-receipt scans (demo mode only) */}
+      {state.demo && (
       <section className="rounded-xl border border-[#E4E8E6] bg-white p-6 space-y-4">
         <div className="flex flex-wrap items-baseline justify-between gap-2">
           <div>
@@ -126,7 +127,7 @@ export function SettingsView({
                     <td className="py-2.5 px-3 font-semibold text-[#111815] whitespace-nowrap">
                       Sample {t.receipt}
                     </td>
-                    <td className="py-2.5 px-3 font-mono text-[11px] text-[#33413B] whitespace-nowrap">
+                    <td className="py-2.5 px-3 font-mono text-xs text-[#33413B] whitespace-nowrap">
                       {t.model}
                     </td>
                     <td className="py-2.5 px-3 font-mono tabular-nums text-right text-[#111815]">
@@ -152,6 +153,7 @@ export function SettingsView({
           </p>
         )}
       </section>
+      )}
 
       {/* Demo mode, Privacy & How it works */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
@@ -165,11 +167,13 @@ export function SettingsView({
                 onChange={(e) => onToggleDemo(e.target.checked)}
                 className="mt-0.5 w-4 h-4 accent-[#166534] rounded cursor-pointer"
               />
-              <span>Show +1 day and +3 days buttons for testing</span>
+              <span>Show testing and demo tools</span>
             </label>
             <p className="mt-1.5 text-xs text-[#52605A] leading-relaxed">
-              Skip ahead to preview expiring reminders, nudge banners, and daily check-ins. Turning
-              demo mode off returns the app to today’s real date.
+              Adds sample receipts with known answers (each scan gets an accuracy score and is
+              saved in a test log below), plus +1 day and +3 days buttons to preview expiry
+              reminders and check-ins. Turning it off hides these tools and returns the app to
+              today’s real date.
             </p>
           </div>
 
@@ -235,7 +239,7 @@ export function SettingsView({
             or some), then what you tossed. Tossing partly eaten food counts roughly half its price
             as waste. Fun facts are built into the app with zero AI calls.
           </p>
-          <p className="pt-2 border-t border-[#ECEFED] text-[11px] text-[#75847D]">
+          <p className="pt-2 border-t border-[#ECEFED] text-xs text-[#75847D]">
             Grocery AI · Sample receipts are fictional
           </p>
         </section>

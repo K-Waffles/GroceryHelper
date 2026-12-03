@@ -258,6 +258,8 @@ export async function readReceiptLocal(opts: {
   model: string;
   image: { base64: string; mimeType: string };
   fk: FoodKeeperRow[];
+  /** Called when the scan moves on to matching foods (step 2). */
+  onProgress?: (step: 'matching') => void;
 }): Promise<LocalReceiptResult> {
   // Step 1: read the receipt.
   const read = await invokeAI({
@@ -275,6 +277,7 @@ export async function readReceiptLocal(opts: {
   const items = cleanReadItems((parsed.items as ReadItem[]).filter((i) => i && typeof i === 'object'));
 
   // Step 2: match foods to FoodKeeper from a short candidate list each.
+  opts.onProgress?.('matching');
   const foods = items
     .map((item, idx) => {
       const name = String(item.name ?? '').slice(0, 80);

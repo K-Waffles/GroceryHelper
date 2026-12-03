@@ -26,6 +26,22 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* Phones: slightly larger small text, and taller small buttons so they're easy to tap.
+   Overriding Tailwind's size variables updates every text-xs / text-sm at once. */
+@media (max-width: 639px) {
+  :root {
+    --text-xs: 0.8125rem; /* 12px -> 13px */
+    --text-xs--line-height: 1.4;
+    --text-sm: 0.9375rem; /* 14px -> 15px */
+    --text-sm--line-height: 1.45;
+  }
+
+  button.py-1,
+  button.py-1\.5 {
+    min-height: 2.5rem;
+  }
+}
+
 @keyframes food-wiggle {
   0%,
   76%,

@@ -186,7 +186,7 @@ export function FridgeView({
         </h1>
         <p className="mt-2.5 text-sm leading-relaxed text-[#52605A] max-w-md mx-auto">
           Snap a grocery receipt and Grocery AI builds your “eat this first” list using USDA
-          FoodKeeper storage times.
+          food-storage guidelines (FoodKeeper).
         </p>
         <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
           <button
@@ -220,7 +220,7 @@ export function FridgeView({
                 Eat this first
               </h1>
               <p className="mt-1 text-xs text-[#52605A]">
-                Sorted by days left using the shorter end of USDA FoodKeeper ranges. Tap any food
+                Sorted by days left, using the shorter end of USDA storage-time ranges. Tap any food
                 icon for a fun fact.
               </p>
             </div>
@@ -493,7 +493,7 @@ export function FridgeView({
                         <span className="min-w-0 flex-1 truncate">
                           {item.name}
                           {(ciStep === 2 ? leftover : item.partial) && (
-                            <span className="block text-[11px] font-normal text-[#52605A]">
+                            <span className="block text-xs font-normal text-[#52605A]">
                               {ciStep === 2 ? 'the rest of it' : 'some eaten already'}
                             </span>
                           )}

@@ -666,15 +666,18 @@ async function startServer() {
     const model = active.model;
     const t0 = Date.now();
 
+    // The response is newline-delimited JSON, one object per line:
+    //   {"progress":"reading"} / {"progress":"matching"}  as the scan moves through its steps,
+    //   then {"result":{...}} or {"error":"..."}.
     // Scans can take over a minute (on-device models, or several people queued), and proxies
-    // such as Cloudflare tunnels give up if no response starts within 100 seconds. So send the
-    // headers now and a space every 15 seconds while waiting; JSON parsers ignore leading
-    // whitespace. From here on, failures are reported as {"error": ...} in the body.
+    // such as Cloudflare tunnels give up if no response starts within 100 seconds, so the first
+    // line goes out right away and a blank line every 15 seconds keeps the connection alive.
     res.status(200);
-    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Content-Type', 'application/x-ndjson; charset=utf-8');
     res.setHeader('Cache-Control', 'no-cache, no-transform');
-    res.write(' '); // sends the headers right away (flushHeaders alone does not, behind some proxies)
-    const keepAlive = setInterval(() => res.write(' '), 15_000);
+    const line = (obj: unknown) => res.write(`${JSON.stringify(obj)}\n`);
+    line({ progress: 'reading' }); // also sends the headers right away
+    const keepAlive = setInterval(() => res.write('\n'), 15_000);
     // Stop if the client goes away. (Not req 'close': that fires once the upload has been read.)
     res.on('close', () => clearInterval(keepAlive));
     const track = trackRequest(req, res, 'Receipt scan');
@@ -686,13 +689,19 @@ async function startServer() {
         const items = Array.isArray(body.items) ? (body.items as Array<{ is_food?: unknown }>) : [];
         track.done(`${items.length} lines read, ${items.filter((i) => i.is_food).length} food items`);
       }
-      res.end(JSON.stringify(body));
+      line(typeof body.error === 'string' ? { error: body.error } : { result: body });
+      res.end();
     };
 
     try {
       if (provider === 'ollama') {
         // Two short steps instead of one 12K-token prompt; see server/localReceipt.ts.
-        const local = await readReceiptLocal({ model, image: { base64: imageBase64, mimeType }, fk: FK });
+        const local = await readReceiptLocal({
+          model,
+          image: { base64: imageBase64, mimeType },
+          fk: FK,
+          onProgress: (step) => line({ progress: step }),
+        });
         send({
           store: local.store,
           purchase_date: local.purchase_date,

@@ -151,6 +151,9 @@ export interface ScanSession {
   url: string;
   sampleId: string | null;
   phase: 'ready' | 'reading' | 'review';
+  /** While reading: the current step, and when the scan started (ms since epoch). */
+  step?: 'sending' | 'reading' | 'matching';
+  startedAt?: number;
   dateToday: boolean;
   store?: string;
   purchase?: string;

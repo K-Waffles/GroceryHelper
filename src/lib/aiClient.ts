@@ -54,11 +54,52 @@ export interface ReadReceiptResponse {
   seconds: number;
 }
 
+/** The steps a scan goes through, in order. */
+export type ScanStep = 'sending' | 'reading' | 'matching';
+
+// Phone photos are ~12 megapixels. The on-device model turns that into far more tokens than
+// its context window holds (and it's slow to upload over cellular), so shrink photos first.
+// ~1.6 MP keeps receipt text legible: a 12 MP phone photo becomes about 1100 x 1470.
+const MAX_PIXELS = 1_600_000;
+const MAX_SIDE = 2400;
+
+export async function shrinkPhoto(blob: Blob): Promise<Blob> {
+  try {
+    // 'from-image' applies the photo's EXIF rotation, so sideways phone photos come out upright.
+    const bmp = await createImageBitmap(blob, { imageOrientation: 'from-image' });
+    const scale = Math.min(
+      1,
+      Math.sqrt(MAX_PIXELS / (bmp.width * bmp.height)),
+      MAX_SIDE / Math.max(bmp.width, bmp.height)
+    );
+    if (scale >= 1 && blob.size < 1_500_000) {
+      bmp.close();
+      return blob;
+    }
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(bmp.width * scale));
+    canvas.height = Math.max(1, Math.round(bmp.height * scale));
+    canvas.getContext('2d')?.drawImage(bmp, 0, 0, canvas.width, canvas.height);
+    bmp.close();
+    return await new Promise<Blob>((resolve, reject) =>
+      canvas.toBlob((b) => (b ? resolve(b) : reject(new Error('resize failed'))), 'image/jpeg', 0.88)
+    );
+  } catch {
+    return blob; // Fall back to the original photo if the browser can't resize it.
+  }
+}
+
+/**
+ * Send a receipt photo to the server and wait for the result. The server streams one JSON
+ * object per line: {"progress": step} updates, then {"result": ...} or {"error": ...}.
+ */
 export async function readReceiptWithAI(
   blob: Blob,
-  choice: ModelChoice
+  choice: ModelChoice,
+  onProgress?: (step: ScanStep) => void
 ): Promise<ReadReceiptResponse> {
-  const { base64, mimeType } = await blobToBase64(blob);
+  onProgress?.('sending');
+  const { base64, mimeType } = await blobToBase64(await shrinkPhoto(blob));
   const res = await fetch('/api/ai/read-receipt', {
     method: 'POST',
     headers: JSON_HEADERS,
@@ -69,12 +110,29 @@ export async function readReceiptWithAI(
       mimeType,
     }),
   });
-  const data = await res.json().catch(() => ({ error: `Server error (HTTP ${res.status}).` }));
-  // The server answers 200 immediately and reports late failures as {"error": ...}.
-  if (!res.ok || data.error) {
+  if (!res.ok || !res.body) {
+    const data = await res.json().catch(() => ({ error: `Server error (HTTP ${res.status}).` }));
     throw new Error(data.error || 'Something went wrong reading the receipt.');
   }
-  return data as ReadReceiptResponse;
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  while (true) {
+    const { value, done } = await reader.read();
+    buffer += decoder.decode(value, { stream: !done });
+    const lines = buffer.split('\n');
+    buffer = done ? '' : (lines.pop() ?? '');
+    for (const raw of lines) {
+      if (!raw.trim()) continue; // keep-alive
+      const msg = JSON.parse(raw) as { progress?: ScanStep; result?: ReadReceiptResponse; error?: string };
+      if (msg.error) throw new Error(msg.error);
+      if (msg.result) return msg.result;
+      if (msg.progress) onProgress?.(msg.progress);
+    }
+    if (done) break;
+  }
+  throw new Error('The connection closed before the receipt was read. Please try again.');
 }
 
 export interface StreamRecipesPayload {

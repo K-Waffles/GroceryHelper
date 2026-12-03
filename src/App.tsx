@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Camera, ChefHat, Refrigerator, Settings as SettingsIcon, Trash2 } from 'lucide-react';
 import { fetchProviders, readReceiptWithAI, streamRecipesWithAI } from './lib/aiClient';
 import { FACTS, foodLook } from './lib/foodFacts';
 import {
@@ -62,7 +63,9 @@ function createBlankState(): AppState {
     snoozed: {},
     later: null,
     haul: null,
-    demo: true,
+    // Demo mode shows the testing tools (sample receipts, accuracy scores, test log, date
+    // buttons). Off by default so people trying the app see only the app.
+    demo: false,
   };
 }
 
@@ -92,6 +95,15 @@ const NAV_TABS: Array<{ id: TabId; label: string }> = [
   { id: 'recipes', label: 'Recipes' },
   { id: 'waste', label: 'Waste' },
   { id: 'settings', label: 'Settings' },
+];
+
+// Phone order puts Scan in the middle, within easy reach of a thumb.
+const MOBILE_TABS: Array<{ id: TabId; label: string; Icon: typeof Camera }> = [
+  { id: 'fridge', label: 'Fridge', Icon: Refrigerator },
+  { id: 'recipes', label: 'Recipes', Icon: ChefHat },
+  { id: 'scan', label: 'Scan', Icon: Camera },
+  { id: 'waste', label: 'Waste', Icon: Trash2 },
+  { id: 'settings', label: 'Settings', Icon: SettingsIcon },
 ];
 
 export default function App() {
@@ -342,9 +354,13 @@ export default function App() {
 
   const handleReadReceipt = async () => {
     if (!scan?.blob) return;
-    setScan((prev) => (prev ? { ...prev, phase: 'reading', error: null } : prev));
+    setScan((prev) =>
+      prev ? { ...prev, phase: 'reading', step: 'sending', startedAt: Date.now(), error: null } : prev
+    );
     try {
-      const res = await readReceiptWithAI(scan.blob, state.ai.vision);
+      const res = await readReceiptWithAI(scan.blob, state.ai.vision, (step) =>
+        setScan((prev) => (prev && prev.phase === 'reading' ? { ...prev, step } : prev))
+      );
       const rows = buildReviewRows(res.items);
       const store = String(res.store || 'Unknown store').slice(0, 60);
       const purchase = /^\d{4}-\d{2}-\d{2}$/.test(res.purchase_date || '')
@@ -650,7 +666,7 @@ export default function App() {
           <nav
             role="tablist"
             aria-label="Primary sections"
-            className="flex items-center gap-5 sm:gap-7 overflow-x-auto"
+            className="hidden sm:flex items-center gap-7"
           >
             {NAV_TABS.map((t) => {
               const selected = state.tab === t.id;
@@ -747,7 +763,7 @@ export default function App() {
       </div>
 
       {/* Main Content */}
-      <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-6 sm:py-8 space-y-6">
+      <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 pt-5 pb-28 sm:py-8 space-y-6">
         {showNudge && (
           <div className="rounded-xl border border-[#FCA5A5] bg-[#FEF2F2] px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-sm">
             <div className="flex items-center gap-2.5 min-w-0">
@@ -805,6 +821,7 @@ export default function App() {
             scan={scan}
             todayIso={todayIso}
             aiReady={aiReady}
+            demo={state.demo}
             onPickFile={handlePickFile}
             onPickSample={handlePickSample}
             onToggleDateToday={(checked) =>
@@ -859,11 +876,68 @@ export default function App() {
         <div
           role="status"
           aria-live="polite"
-          className="fixed bottom-5 left-1/2 -translate-x-1/2 z-50 rounded-lg bg-[#111815] text-white px-4 py-2.5 text-xs font-medium shadow-lg max-w-[calc(100vw-32px)]"
+          className="fixed bottom-24 sm:bottom-5 left-1/2 -translate-x-1/2 z-50 rounded-lg bg-[#111815] text-white px-4 py-2.5 text-xs font-medium shadow-lg max-w-[calc(100vw-32px)]"
         >
           {toastMsg}
         </div>
       )}
+
+      {/* Bottom tab bar on phones (the top tabs are shown on wider screens instead) */}
+      <nav
+        aria-label="Primary sections"
+        className="sm:hidden fixed bottom-0 inset-x-0 z-40 border-t border-[#E4E8E6] bg-white/95 backdrop-blur-xs pb-[env(safe-area-inset-bottom)]"
+      >
+        <div className="grid grid-cols-5 items-end h-16 px-1">
+          {MOBILE_TABS.map(({ id, label, Icon }) => {
+            const selected = state.tab === id;
+            if (id === 'scan') {
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  aria-current={selected ? 'page' : undefined}
+                  onClick={() => setTab(id)}
+                  className="flex flex-col items-center gap-0.5 pb-1.5 cursor-pointer"
+                >
+                  <span
+                    className={`-mt-5 flex items-center justify-center w-14 h-14 rounded-full shadow-md ring-4 ring-white ${
+                      selected ? 'bg-[#14532D]' : 'bg-[#166534]'
+                    }`}
+                  >
+                    <Icon className="w-6 h-6 text-white" aria-hidden="true" />
+                  </span>
+                  <span className={`text-xs font-semibold ${selected ? 'text-[#166534]' : 'text-[#33413B]'}`}>
+                    {label}
+                  </span>
+                </button>
+              );
+            }
+            return (
+              <button
+                key={id}
+                type="button"
+                aria-current={selected ? 'page' : undefined}
+                onClick={() => setTab(id)}
+                className={`relative flex flex-col items-center justify-center gap-1 h-full cursor-pointer ${
+                  selected ? 'text-[#166534]' : 'text-[#5B6862]'
+                }`}
+              >
+                <Icon className="w-6 h-6" aria-hidden="true" strokeWidth={selected ? 2.25 : 1.75} />
+                <span className={`text-xs ${selected ? 'font-semibold' : 'font-medium'}`}>{label}</span>
+                {id === 'fridge' && activeItems.length > 0 && (
+                  <span
+                    className={`absolute top-1.5 left-1/2 ml-2 min-w-5 h-5 px-1 rounded-full text-[11px] leading-5 text-center font-semibold text-white ${
+                      urgentItems.length > 0 ? 'bg-[#DC2626]' : 'bg-[#52605A]'
+                    }`}
+                  >
+                    {activeItems.length}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+      </nav>
     </div>
   );
 }
