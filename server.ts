@@ -23,6 +23,7 @@ import {
   switchModel,
   warmUpOllamaModel,
 } from './server/modelControl.ts';
+import { startOllama, startTunnel, stopTunnel } from './server/serviceControl.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -296,6 +297,38 @@ async function startServer() {
     }
     res.setHeader('Cache-Control', 'no-store');
     res.json({ local: await listLocalVisionModels(), cloud: listCloudModels() });
+  });
+
+  // Body: {"action": "start"} or {"action": "stop"}.
+  app.post('/api/admin/tunnel', (req, res) => {
+    if (!isDashboardWrite(req)) {
+      res.status(403).json({ error: 'Only the dashboard on this computer can control the tunnel.' });
+      return;
+    }
+    if (req.body?.action === 'stop') {
+      stopTunnel();
+      res.json({ ok: true });
+      return;
+    }
+    const error = startTunnel(PORT);
+    if (error) {
+      res.status(400).json({ error });
+      return;
+    }
+    res.json({ ok: true });
+  });
+
+  app.post('/api/admin/ollama', async (req, res) => {
+    if (!isDashboardWrite(req)) {
+      res.status(403).json({ error: 'Only the dashboard on this computer can start Ollama.' });
+      return;
+    }
+    const error = await startOllama();
+    if (error) {
+      res.status(400).json({ error });
+      return;
+    }
+    res.json({ ok: true });
   });
 
   // Body: {"provider": "ollama", "model": "qwen3-vl:8b-instruct"}, or {"reset": true} for the .env default.
@@ -846,6 +879,8 @@ async function startServer() {
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`Grocery AI server listening on http://localhost:${PORT}`);
     setWarmUpImage(path.resolve(__dirname, 'public/samples/receipt_A_harvest_lane.jpg'));
+    // Set by the "Start Grocery AI" launcher so phones can connect right away.
+    if (process.env.START_TUNNEL === '1') startTunnel(PORT);
     const active = getActiveChoice();
     if (active?.provider === 'ollama') void warmUpOllamaModel(active.model);
   });

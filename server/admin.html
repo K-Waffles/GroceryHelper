@@ -51,6 +51,8 @@
   button:disabled { opacity: 0.5; cursor: default; }
   .msg { margin-top: 8px; font-size: 13px; color: var(--muted); min-height: 1.45em; overflow-wrap: anywhere; }
   .msg.ok { color: var(--ok); } .msg.bad { color: var(--bad); }
+  .actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+  .header-right { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
   .tag { display: inline-block; margin-left: 6px; padding: 0 7px; border-radius: 999px; font-size: 11px;
     font-weight: 600; background: var(--warn-bg); color: var(--warn); vertical-align: middle; }
   section.log { margin-top: 22px; }
@@ -75,10 +77,15 @@
 <main>
   <header>
     <h1>Grocery AI · Status</h1>
-    <span class="updated" id="updated">Connecting…</span>
+    <div class="header-right">
+      <span class="updated" id="updated">Connecting…</span>
+      <button type="button" class="primary" id="start-all-btn" onclick="startAll()" title="Opens Ollama and starts the tunnel if they aren’t running">Start</button>
+    </div>
   </header>
 
-  <div class="banner" id="banner">The app server isn’t responding. Is <code>npm run dev</code> still running?</div>
+  <div class="banner" id="banner">The app server isn’t responding. Start it by double-clicking
+    <code>Start Grocery AI.command</code> in the GroceryHelper folder (or run <code>npm run dev</code>).</div>
+  <div class="msg" id="action-msg" role="status"></div>
 
   <div class="grid">
     <div class="card">
@@ -183,8 +190,11 @@
       setStatus('ai', 'bad', 'No AI model available', 'Set <code>OLLAMA_MODEL</code> in .env and restart the server.');
     } else if (active.provider !== 'ollama') {
       setStatus('ai', 'warn', active.model, `Using <b>${esc(active.providerName)}</b> (cloud), not the on-device model.`);
+    } else if (!o.running && d.ollamaStarting) {
+      setStatus('ai', 'run', 'Opening Ollama…', 'Waiting for Ollama to start, then the model will load.');
     } else if (!o.running) {
-      setStatus('ai', 'bad', 'Ollama isn’t running', `Model <code>${esc(o.model)}</code> · open the Ollama app.`);
+      setStatus('ai', 'bad', 'Ollama isn’t running',
+        `Model <code>${esc(o.model)}</code><div class="actions"><button type="button" onclick="openOllama()">Open Ollama</button></div>`);
     } else if (!o.loaded) {
       setStatus('ai', 'warn', o.model, `Ollama ${esc(o.version)} is running, but the model isn’t loaded. The next request will be slow while it loads.`);
     } else {
@@ -195,16 +205,34 @@
     $('reset-btn').disabled = !d.modelOverridden;
 
     const t = d.tunnel;
-    if (!t.running) {
-      tunnelUrl = null;
-      setStatus('tn', 'warn', 'Off', 'Only this computer and devices on your Wi-Fi can reach the app.<br>Start: <code>~/.local/bin/cloudflared tunnel --url http://localhost:' + d.server.port + '</code>');
-    } else {
+    const tc = d.tunnelControl;
+    const startBtn = tc.installed
+      ? '<div class="actions"><button type="button" onclick="tunnelAction(\'start\')">Start tunnel</button></div>'
+      : '<br>cloudflared isn’t installed.';
+    const stopBtn = tc.managed
+      ? '<div class="actions"><button type="button" onclick="tunnelAction(\'stop\')">Stop tunnel</button></div>'
+      : '<div class="meta">Started outside the dashboard; stop it in its own terminal.</div>';
+    if (t.running) {
       tunnelUrl = t.url;
-      setStatus('tn', t.connections > 0 ? 'ok' : 'bad', t.connections > 0 ? 'Connected' : 'Disconnected',
+      const live = t.connections > 0 && t.reachable;
+      setStatus('tn', live ? 'ok' : t.connections > 0 ? 'run' : 'bad',
+        live ? 'Connected' : t.connections > 0 ? 'Link not ready yet' : 'Reconnecting…',
         `<div class="link-row"><a href="${esc(t.url)}" target="_blank" rel="noopener">${esc(t.url)}</a>` +
         `<button type="button" onclick="copyTunnel(this)">Copy</button></div>` +
-        `${t.connections} connection${t.connections === 1 ? '' : 's'} to Cloudflare`);
+        (live || t.connections === 0
+          ? `${t.connections} connection${t.connections === 1 ? '' : 's'} to Cloudflare`
+          : 'New links usually start working within a minute or two.') + stopBtn);
+    } else if (tc.state === 'starting' || (tc.managed && tc.state === 'running')) {
+      tunnelUrl = null;
+      setStatus('tn', 'run', 'Starting…', 'Connecting to Cloudflare. The link appears here in a few seconds.');
+    } else if (tc.state === 'error') {
+      tunnelUrl = null;
+      setStatus('tn', 'bad', 'Tunnel error', esc(tc.error) + startBtn);
+    } else {
+      tunnelUrl = null;
+      setStatus('tn', 'warn', 'Off', 'Only this computer and devices on your Wi-Fi can reach the app.' + startBtn);
     }
+    $('start-all-btn').disabled = Boolean(o.running && (t.running || tc.state === 'starting'));
 
     const done = d.events.filter((e) => e.status !== 'running');
     const errors = done.filter((e) => e.status === 'error').length;
@@ -227,6 +255,41 @@
     $('log').innerHTML = rows.length ? rows.join('') :
       '<tr><td colspan="6" class="empty">No requests yet. Scan a receipt or ask for recipes and they’ll show up here.</td></tr>';
   }
+
+  /* ---------- Starting and stopping services ---------- */
+  function actionMsg(text, tone) {
+    const el = $('action-msg');
+    el.textContent = text;
+    el.className = 'msg' + (tone ? ' ' + tone : '');
+  }
+
+  async function serviceCall(url, body, okText) {
+    try {
+      await postJson(url, body);
+      if (okText) actionMsg(okText, 'ok');
+      await refresh();
+    } catch (err) {
+      actionMsg(err.message, 'bad');
+    }
+  }
+
+  window.openOllama = () => serviceCall('/api/admin/ollama', {}, 'Opening Ollama. The model loads once it’s up.');
+  window.tunnelAction = (action) => serviceCall('/api/admin/tunnel', { action },
+    action === 'stop' ? 'Tunnel stopped. Phones outside your Wi-Fi can no longer reach the app.' : 'Starting the tunnel…');
+
+  window.startAll = async () => {
+    $('start-all-btn').disabled = true;
+    actionMsg('Starting everything…');
+    const d = lastStatus;
+    try {
+      if (!d || !d.ollama.running) await postJson('/api/admin/ollama', {});
+      if (!d || (!d.tunnel.running && d.tunnelControl.state !== 'starting')) await postJson('/api/admin/tunnel', { action: 'start' });
+      actionMsg('Starting Ollama, the model and the tunnel. Watch the cards; it takes up to a minute.', 'ok');
+    } catch (err) {
+      actionMsg(err.message, 'bad');
+    }
+    await refresh();
+  };
 
   /* ---------- Model switcher ---------- */
   let lastStatus = null;

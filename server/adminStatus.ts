@@ -5,9 +5,11 @@
  * Nothing here is persisted, and no receipt photos or receipt contents are recorded.
  * The dashboard is only served to requests made on this computer (see isLocalAdminRequest).
  */
+import { promises as dns } from 'node:dns';
 import type { Request, Response } from 'express';
 import { getOllamaBaseUrl, getProviderCatalog } from './aiRouter.ts';
 import { getModelControlState, sameOllamaModel } from './modelControl.ts';
+import { getTunnelControlState, isOllamaStarting } from './serviceControl.ts';
 
 export type RequestSource = 'this computer' | 'local network' | 'tunnel';
 
@@ -126,6 +128,24 @@ async function ollamaStatus(model: string | null) {
   };
 }
 
+/**
+ * A new trycloudflare.com link can take a little while before its address resolves.
+ * Asks DNS directly (not this computer's cache), so a cached "not found" doesn't linger here.
+ */
+const resolvedHosts = new Set<string>();
+async function linkResolves(hostname: string): Promise<boolean> {
+  if (resolvedHosts.has(hostname)) return true;
+  try {
+    const resolver = new dns.Resolver({ timeout: 1500, tries: 1 });
+    resolver.setServers(['1.1.1.1', '8.8.8.8']);
+    const addrs = await resolver.resolve4(hostname);
+    if (addrs.length) resolvedHosts.add(hostname);
+    return addrs.length > 0;
+  } catch {
+    return false;
+  }
+}
+
 /** cloudflared serves its metrics on the first free port in 20241-20245. */
 async function tunnelStatus() {
   for (let port = 20241; port <= 20245; port++) {
@@ -136,10 +156,11 @@ async function tunnelStatus() {
         running: true,
         url: `https://${info.hostname}`,
         connections: ready?.readyConnections ?? 0,
+        reachable: await linkResolves(info.hostname),
       };
     }
   }
-  return { running: false, url: null, connections: 0 };
+  return { running: false, url: null, connections: 0, reachable: false };
 }
 
 export async function getAdminStatus(port: number) {
@@ -158,6 +179,8 @@ export async function getAdminStatus(port: number) {
     modelOverridden: control.overridden,
     modelLoading: control.loadingModel,
     modelLoadError: control.lastLoadError,
+    ollamaStarting: isOllamaStarting(),
+    tunnelControl: getTunnelControlState(),
     ollama,
     tunnel,
     inProgress: events.filter((e) => e.status === 'running').length,
