@@ -1,0 +1,414 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Grocery AI Status</title>
+<style>
+  :root {
+    --bg: #f6f8f7; --card: #ffffff; --text: #111815; --muted: #5b6862; --line: #e3e8e5;
+    --ok: #15803d; --ok-bg: #ecfdf3; --warn: #b45309; --warn-bg: #fffbeb;
+    --bad: #c62828; --bad-bg: #fef2f2; --run: #1d4ed8; --run-bg: #eff6ff; --accent: #166534;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0f1412; --card: #171d1a; --text: #e7ece9; --muted: #98a59f; --line: #29322e;
+      --ok: #4ade80; --ok-bg: #12261a; --warn: #fbbf24; --warn-bg: #2a2110;
+      --bad: #f87171; --bad-bg: #2c1515; --run: #93b4ff; --run-bg: #152038; --accent: #4ade80;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+    font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; }
+  main { max-width: 1080px; margin: 0 auto; padding: 24px 16px 48px; }
+  header { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: 18px; }
+  h1 { font-size: 20px; margin: 0; letter-spacing: -0.01em; }
+  .updated { color: var(--muted); font-size: 12px; }
+  .banner { display: none; margin-bottom: 16px; padding: 10px 14px; border-radius: 10px;
+    background: var(--bad-bg); color: var(--bad); font-weight: 600; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 12px; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; min-width: 0; }
+  .card h2 { margin: 0 0 8px; font-size: 12px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); font-weight: 600; }
+  .status { display: flex; align-items: center; gap: 8px; font-size: 16px; font-weight: 650; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; flex: none; background: var(--muted); }
+  .dot.ok { background: var(--ok); } .dot.warn { background: var(--warn); } .dot.bad { background: var(--bad); }
+  .dot.run { background: var(--run); animation: pulse 1.2s ease-in-out infinite; }
+  @keyframes pulse { 50% { opacity: 0.35; } }
+  .meta { margin-top: 6px; color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
+  .meta b { color: var(--text); font-weight: 600; }
+  code, .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; }
+  .link-row { display: flex; gap: 6px; align-items: center; margin-top: 6px; min-width: 0; }
+  .link-row a { color: var(--accent); overflow-wrap: anywhere; font-size: 12.5px; }
+  button { font: inherit; font-size: 12px; padding: 3px 9px; border-radius: 6px; border: 1px solid var(--line);
+    background: var(--bg); color: var(--text); cursor: pointer; flex: none; }
+  button:hover { border-color: var(--muted); }
+  .switcher { margin-top: 12px; }
+  .switch-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 10px; }
+  select { font: inherit; font-size: 13px; padding: 6px 8px; border-radius: 8px; border: 1px solid var(--line);
+    background: var(--bg); color: var(--text); min-width: 0; flex: 1 1 320px; max-width: 100%; }
+  .switch-row button { font-size: 13px; padding: 6px 12px; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: var(--card); font-weight: 600; }
+  button:disabled { opacity: 0.5; cursor: default; }
+  .msg { margin-top: 8px; font-size: 13px; color: var(--muted); min-height: 1.45em; overflow-wrap: anywhere; }
+  .msg.ok { color: var(--ok); } .msg.bad { color: var(--bad); }
+  .actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+  .header-right { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+  .tag { display: inline-block; margin-left: 6px; padding: 0 7px; border-radius: 999px; font-size: 11px;
+    font-weight: 600; background: var(--warn-bg); color: var(--warn); vertical-align: middle; }
+  section.log { margin-top: 22px; }
+  .log-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 8px; margin-bottom: 8px; }
+  .log-head h2 { font-size: 15px; margin: 0; }
+  .table-wrap { background: var(--card); border: 1px solid var(--line); border-radius: 12px; overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align: left; padding: 9px 12px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--muted); font-weight: 600; font-size: 12px; white-space: nowrap; }
+  tr:last-child td { border-bottom: none; }
+  td.nowrap { white-space: nowrap; }
+  td.detail { color: var(--muted); min-width: 200px; }
+  .pill { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; white-space: nowrap; }
+  .pill.ok { background: var(--ok-bg); color: var(--ok); }
+  .pill.error { background: var(--bad-bg); color: var(--bad); }
+  .pill.running { background: var(--run-bg); color: var(--run); }
+  .empty { padding: 22px; text-align: center; color: var(--muted); }
+  .note { margin-top: 10px; color: var(--muted); font-size: 12px; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Grocery AI · Status</h1>
+    <div class="header-right">
+      <span class="updated" id="updated">Connecting…</span>
+      <button type="button" class="primary" id="start-all-btn" onclick="startAll()" title="Opens Ollama and starts the tunnel if they aren’t running">Start</button>
+    </div>
+  </header>
+
+  <div class="banner" id="banner">The app server isn’t responding. Start it by double-clicking
+    <code>Start Grocery AI.command</code> in the GroceryHelper folder (or run <code>npm run dev</code>).</div>
+  <div class="msg" id="action-msg" role="status"></div>
+
+  <div class="grid">
+    <div class="card">
+      <h2>App server</h2>
+      <div class="status"><span class="dot" id="srv-dot"></span><span id="srv-status">—</span></div>
+      <div class="meta" id="srv-meta"></div>
+    </div>
+    <div class="card">
+      <h2>AI model</h2>
+      <div class="status"><span class="dot" id="ai-dot"></span><span id="ai-status">—</span></div>
+      <div class="meta" id="ai-meta"></div>
+    </div>
+    <div class="card">
+      <h2>Phone access (tunnel)</h2>
+      <div class="status"><span class="dot" id="tn-dot"></span><span id="tn-status">—</span></div>
+      <div class="meta" id="tn-meta"></div>
+    </div>
+    <div class="card">
+      <h2>Activity</h2>
+      <div class="status"><span class="dot" id="act-dot"></span><span id="act-status">—</span></div>
+      <div class="meta" id="act-meta"></div>
+    </div>
+  </div>
+
+  <section class="card switcher">
+    <h2>Switch model (for testing)</h2>
+    <div class="meta">Changes the model for everyone using the app right away, including phones.
+      It’s temporary: restarting the server goes back to the default in <code>.env</code>.</div>
+    <div class="switch-row">
+      <select id="model-select" aria-label="Model"><option>Loading models…</option></select>
+      <button type="button" class="primary" id="use-btn">Use this model</button>
+      <button type="button" id="test-btn">Test</button>
+      <button type="button" id="reset-btn">Reset to default</button>
+    </div>
+    <div class="msg" id="switch-msg" role="status"></div>
+  </section>
+
+  <section class="log">
+    <div class="log-head">
+      <h2>Request log</h2>
+      <span class="updated">Newest first · last 200 requests · cleared when the server restarts</span>
+    </div>
+    <div class="table-wrap">
+      <table>
+        <thead><tr><th>Time</th><th>Request</th><th>From</th><th>Result</th><th>Took</th><th>Details</th></tr></thead>
+        <tbody id="log"></tbody>
+      </table>
+    </div>
+    <p class="note">Only this computer can open this page. Receipt photos and contents are never logged.</p>
+  </section>
+</main>
+
+<script>
+  const $ = (id) => document.getElementById(id);
+  const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+  function setStatus(prefix, tone, text, metaHtml) {
+    $(prefix + '-dot').className = 'dot ' + tone;
+    $(prefix + '-status').textContent = text;
+    $(prefix + '-meta').innerHTML = metaHtml;
+  }
+
+  function duration(sec) {
+    if (sec < 60) return sec + 's';
+    const m = Math.floor(sec / 60), h = Math.floor(m / 60);
+    return h ? `${h}h ${m % 60}m` : `${m}m ${sec % 60}s`;
+  }
+
+  function untilText(iso) {
+    if (!iso) return '';
+    const mins = Math.round((new Date(iso) - Date.now()) / 60000);
+    if (mins > 100000) return 'stays loaded';
+    return mins <= 0 ? 'unloading now' : `unloads if idle in ${mins} min`;
+  }
+
+  let tunnelUrl = null;
+  async function copyTunnel(btn) {
+    if (!tunnelUrl) return;
+    try { await navigator.clipboard.writeText(tunnelUrl); btn.textContent = 'Copied'; }
+    catch { btn.textContent = 'Copy failed'; }
+    setTimeout(() => (btn.textContent = 'Copy'), 1500);
+  }
+  window.copyTunnel = copyTunnel;
+
+  function render(d) {
+    $('banner').style.display = 'none';
+    $('updated').textContent = 'Updated ' + new Date(d.now).toLocaleTimeString() + ' · refreshes every 2s';
+
+    setStatus('srv', 'ok', 'Running',
+      `<b>localhost:${d.server.port}</b> · up ${duration(d.server.uptimeSec)}`);
+
+    const o = d.ollama;
+    const active = d.activeModel;
+    lastStatus = d;
+    const tag = d.modelOverridden ? '<span class="tag">test choice</span>' : '';
+    if (d.modelLoading) {
+      setStatus('ai', 'run', 'Loading ' + d.modelLoading + '…',
+        'Loading into memory and warming up. The first load can take a minute; requests made now will wait.');
+    } else if (d.modelLoadError && active && active.provider === 'ollama' && !o.loaded) {
+      setStatus('ai', 'bad', active.model, esc(d.modelLoadError));
+    } else if (!active) {
+      setStatus('ai', 'bad', 'No AI model available', 'Set <code>OLLAMA_MODEL</code> in .env and restart the server.');
+    } else if (active.provider !== 'ollama') {
+      setStatus('ai', 'warn', active.model, `Using <b>${esc(active.providerName)}</b> (cloud), not the on-device model.`);
+    } else if (!o.running && d.ollamaStarting) {
+      setStatus('ai', 'run', 'Opening Ollama…', 'Waiting for Ollama to start, then the model will load.');
+    } else if (!o.running) {
+      setStatus('ai', 'bad', 'Ollama isn’t running',
+        `Model <code>${esc(o.model)}</code><div class="actions"><button type="button" onclick="openOllama()">Open Ollama</button></div>`);
+    } else if (!o.loaded) {
+      setStatus('ai', 'warn', o.model, `Ollama ${esc(o.version)} is running, but the model isn’t loaded. The next request will be slow while it loads.`);
+    } else {
+      setStatus('ai', 'ok', o.model,
+        `On this computer · Ollama ${esc(o.version)}<br>${o.loaded.memoryGb.toFixed(1)} GB · ${o.loaded.onGpu ? 'GPU' : 'partly CPU (slower)'} · ${esc(untilText(o.loaded.unloadsAt))}`);
+    }
+    if (tag) $('ai-status').insertAdjacentHTML('beforeend', tag);
+    $('reset-btn').disabled = !d.modelOverridden;
+
+    const t = d.tunnel;
+    const tc = d.tunnelControl;
+    const startBtn = tc.installed
+      ? '<div class="actions"><button type="button" onclick="tunnelAction(\'start\')">Start tunnel</button></div>'
+      : '<br>cloudflared isn’t installed.';
+    const stopBtn = tc.managed
+      ? '<div class="actions"><button type="button" onclick="tunnelAction(\'stop\')">Stop tunnel</button></div>'
+      : '<div class="meta">Started outside the dashboard; stop it in its own terminal.</div>';
+    if (t.running) {
+      tunnelUrl = t.url;
+      const live = t.connections > 0 && t.reachable;
+      setStatus('tn', live ? 'ok' : t.connections > 0 ? 'run' : 'bad',
+        live ? 'Connected' : t.connections > 0 ? 'Link not ready yet' : 'Reconnecting…',
+        `<div class="link-row"><a href="${esc(t.url)}" target="_blank" rel="noopener">${esc(t.url)}</a>` +
+        `<button type="button" onclick="copyTunnel(this)">Copy</button></div>` +
+        (live || t.connections === 0
+          ? `${t.connections} connection${t.connections === 1 ? '' : 's'} to Cloudflare`
+          : 'New links usually start working within a minute or two.') + stopBtn);
+    } else if (tc.state === 'starting' || (tc.managed && tc.state === 'running')) {
+      tunnelUrl = null;
+      setStatus('tn', 'run', 'Starting…', 'Connecting to Cloudflare. The link appears here in a few seconds.');
+    } else if (tc.state === 'error') {
+      tunnelUrl = null;
+      setStatus('tn', 'bad', 'Tunnel error', esc(tc.error) + startBtn);
+    } else {
+      tunnelUrl = null;
+      setStatus('tn', 'warn', 'Off', 'Only this computer and devices on your Wi-Fi can reach the app.' + startBtn);
+    }
+    $('start-all-btn').disabled = Boolean(o.running && (t.running || tc.state === 'starting'));
+
+    const done = d.events.filter((e) => e.status !== 'running');
+    const errors = done.filter((e) => e.status === 'error').length;
+    setStatus('act', d.inProgress ? 'run' : 'ok',
+      d.inProgress ? `${d.inProgress} in progress` : 'Idle',
+      `${done.length} finished · ${errors} error${errors === 1 ? '' : 's'}`);
+
+    const rows = d.events.map((e) => {
+      const label = e.status === 'running' ? 'Running' : e.status === 'ok' ? 'OK' : 'Error';
+      const took = e.ms == null ? '…' : (e.ms / 1000).toFixed(0) + 's';
+      return `<tr>
+        <td class="nowrap mono">${esc(new Date(e.time).toLocaleTimeString())}</td>
+        <td class="nowrap">${esc(e.kind)}</td>
+        <td class="nowrap">${esc(e.source)}</td>
+        <td><span class="pill ${e.status}">${label}</span></td>
+        <td class="nowrap mono">${took}</td>
+        <td class="detail">${esc(e.detail)}</td>
+      </tr>`;
+    });
+    $('log').innerHTML = rows.length ? rows.join('') :
+      '<tr><td colspan="6" class="empty">No requests yet. Scan a receipt or ask for recipes and they’ll show up here.</td></tr>';
+  }
+
+  /* ---------- Starting and stopping services ---------- */
+  function actionMsg(text, tone) {
+    const el = $('action-msg');
+    el.textContent = text;
+    el.className = 'msg' + (tone ? ' ' + tone : '');
+  }
+
+  async function serviceCall(url, body, okText) {
+    try {
+      await postJson(url, body);
+      if (okText) actionMsg(okText, 'ok');
+      await refresh();
+    } catch (err) {
+      actionMsg(err.message, 'bad');
+    }
+  }
+
+  window.openOllama = () => serviceCall('/api/admin/ollama', {}, 'Opening Ollama. The model loads once it’s up.');
+  window.tunnelAction = (action) => serviceCall('/api/admin/tunnel', { action },
+    action === 'stop' ? 'Tunnel stopped. Phones outside your Wi-Fi can no longer reach the app.' : 'Starting the tunnel…');
+
+  window.startAll = async () => {
+    $('start-all-btn').disabled = true;
+    actionMsg('Starting everything…');
+    const d = lastStatus;
+    try {
+      if (!d || !d.ollama.running) await postJson('/api/admin/ollama', {});
+      if (!d || (!d.tunnel.running && d.tunnelControl.state !== 'starting')) await postJson('/api/admin/tunnel', { action: 'start' });
+      actionMsg('Starting Ollama, the model and the tunnel. Watch the cards; it takes up to a minute.', 'ok');
+    } catch (err) {
+      actionMsg(err.message, 'bad');
+    }
+    await refresh();
+  };
+
+  /* ---------- Model switcher ---------- */
+  let lastStatus = null;
+  const keyOf = (provider, model) => JSON.stringify({ provider, model });
+  const sameLocal = (a, b) => (a.includes(':') ? a : a + ':latest') === (b.includes(':') ? b : b + ':latest');
+
+  function showMsg(text, tone) {
+    const el = $('switch-msg');
+    el.textContent = text;
+    el.className = 'msg' + (tone ? ' ' + tone : '');
+  }
+
+  async function loadModels(selectActive) {
+    try {
+      const res = await fetch('/api/admin/models', { cache: 'no-store' });
+      const data = await res.json();
+      const active = lastStatus && lastStatus.activeModel;
+      const def = lastStatus && lastStatus.defaultModel;
+      const sel = $('model-select');
+      const previous = sel.value;
+      let html = '';
+      if (data.local.length) {
+        html += '<optgroup label="On this computer (Ollama)">';
+        for (const m of data.local) {
+          const isDefault = def && def.provider === 'ollama' && sameLocal(def.model, m.name);
+          const details = [m.parameterSize, m.sizeGb ? m.sizeGb.toFixed(1) + ' GB' : null].filter(Boolean).join(', ');
+          html += `<option value='${esc(keyOf('ollama', m.name))}'>${esc(m.name)}${details ? ' — ' + esc(details) : ''}${isDefault ? ' (default)' : ''}</option>`;
+        }
+        html += '</optgroup>';
+      }
+      for (const p of data.cloud) {
+        if (!p.models.length) continue;
+        html += `<optgroup label="${esc(p.providerName)} (cloud)">`;
+        for (const m of p.models) {
+          html += `<option value='${esc(keyOf(p.provider, m.id))}'>${esc(m.label)}</option>`;
+        }
+        html += '</optgroup>';
+      }
+      sel.innerHTML = html || '<option value="">No models found. Is Ollama running?</option>';
+      const options = [...sel.options].map((o) => o.value);
+      const activeKey = active && options.find((v) => {
+        try {
+          const c = JSON.parse(v);
+          return c.provider === active.provider &&
+            (c.provider === 'ollama' ? sameLocal(c.model, active.model) : c.model === active.model);
+        } catch { return false; }
+      });
+      if (selectActive && activeKey) sel.value = activeKey;
+      else if (options.includes(previous)) sel.value = previous;
+    } catch {
+      showMsg('Could not load the list of models.', 'bad');
+    }
+  }
+
+  async function postJson(url, body) {
+    const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || data.ok === false) throw new Error(data.error || 'HTTP ' + res.status);
+    return data;
+  }
+
+  $('use-btn').onclick = async () => {
+    const value = $('model-select').value;
+    if (!value) return;
+    const choice = JSON.parse(value);
+    $('use-btn').disabled = true;
+    showMsg('Switching to ' + choice.model + '…');
+    try {
+      await postJson('/api/admin/model', choice);
+      showMsg('Now using ' + choice.model + ' for every scan and recipe request.' +
+        (choice.provider === 'ollama' ? ' It’s loading; watch the AI model card above.' : ''), 'ok');
+      await refresh();
+    } catch (err) {
+      showMsg(err.message, 'bad');
+    } finally {
+      $('use-btn').disabled = false;
+    }
+  };
+
+  $('reset-btn').onclick = async () => {
+    showMsg('Going back to the default model…');
+    try {
+      const data = await postJson('/api/admin/model', { reset: true });
+      showMsg('Back to the default: ' + (data.active ? data.active.model : 'none') + '.', 'ok');
+      await refresh();
+      await loadModels(true);
+    } catch (err) {
+      showMsg(err.message, 'bad');
+    }
+  };
+
+  $('test-btn').onclick = async () => {
+    const model = lastStatus && lastStatus.activeModel ? lastStatus.activeModel.model : 'the model';
+    $('test-btn').disabled = true;
+    showMsg('Sending a tiny test request to ' + model + '…');
+    try {
+      const data = await postJson('/api/ai/test', {});
+      showMsg(`${data.model} replied “${data.reply}” in ${(data.ms / 1000).toFixed(1)}s.`, 'ok');
+    } catch (err) {
+      showMsg('Test failed: ' + err.message, 'bad');
+    } finally {
+      $('test-btn').disabled = false;
+    }
+  };
+
+  async function refresh() {
+    try {
+      const res = await fetch('/api/admin/status', { cache: 'no-store' });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      render(await res.json());
+    } catch {
+      $('banner').style.display = 'block';
+      $('updated').textContent = 'Not connected';
+      setStatus('srv', 'bad', 'Not responding', 'Start it with <code>npm run dev</code>');
+    }
+  }
+  refresh().then(() => loadModels(true));
+  setInterval(refresh, 2000);
+  setInterval(() => loadModels(false), 30000);
+</script>
+</body>
+</html>

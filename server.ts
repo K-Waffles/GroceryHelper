@@ -9,10 +9,21 @@ import {
   extractJsonFromText,
   getProviderCatalog,
   invokeAI,
-  sanitizeModelId,
+  validateCustomBaseUrl,
   type ProviderId,
   type ProviderModelOption,
 } from './server/aiRouter.ts';
+import { readReceiptLocal } from './server/localReceipt.ts';
+import { getAdminStatus, isLocalAdminRequest, trackRequest } from './server/adminStatus.ts';
+import {
+  getActiveChoice,
+  listCloudModels,
+  listLocalVisionModels,
+  setWarmUpImage,
+  switchModel,
+  warmUpOllamaModel,
+} from './server/modelControl.ts';
+import { startOllama, startTunnel, stopTunnel } from './server/serviceControl.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -31,6 +42,7 @@ const FK_PROMPT_LIST = FK.map((r, i) => `${i}|${r[0]}|${r[1]}`).join('\n');
 
 const ALLOWED_MIME_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
 const VALID_PROVIDERS = new Set<ProviderId>([
+  'ollama',
   'gemini',
   'openai',
   'anthropic',
@@ -93,6 +105,53 @@ function getOpenRouterSession(req: Request): OpenRouterSession | null {
   const token = authHeader.slice(7).trim();
   if (!token || token.length > 128) return null;
   return openRouterSessions.get(token) ?? null;
+}
+
+/* ---------- Bring-your-own API key (per request) ---------- */
+
+const MAX_USER_KEY_LEN = 512;
+// Printable ASCII with no spaces: rejects pasted whitespace/newlines and anything header-unsafe.
+const USER_KEY_RE = /^[\x21-\x7E]+$/;
+
+interface RequestCredentials {
+  apiKeyOverride?: string;
+  baseUrlOverride?: string;
+  usingUserKey: boolean;
+}
+
+/**
+ * Work out which credentials to use for one AI call.
+ * Priority: the user's own pasted key (X-AI-Key header) > OpenRouter OAuth session > server .env secrets.
+ * Keys are used only for the outbound provider call and are never stored or logged.
+ */
+function resolveCredentials(
+  req: Request,
+  provider: ProviderId,
+  orSession: OpenRouterSession | null
+): RequestCredentials {
+  const rawKey = req.get('x-ai-key')?.trim() ?? '';
+  const userKey =
+    rawKey && rawKey.length <= MAX_USER_KEY_LEN && USER_KEY_RE.test(rawKey) ? rawKey : undefined;
+
+  if (provider === 'custom') {
+    const rawBase = req.get('x-ai-base-url')?.trim();
+    if (rawBase) {
+      if (!userKey) {
+        throw new Error('Add an API key for your custom endpoint in Settings > Your API keys.');
+      }
+      const baseUrl = validateCustomBaseUrl(rawBase);
+      if (!baseUrl) {
+        throw new Error('The custom base URL must be a public HTTPS address (e.g. https://api.together.xyz/v1).');
+      }
+      return { apiKeyOverride: userKey, baseUrlOverride: baseUrl, usingUserKey: true };
+    }
+  }
+
+  if (userKey) return { apiKeyOverride: userKey, usingUserKey: true };
+  if (provider === 'openrouter' && orSession) {
+    return { apiKeyOverride: orSession.apiKey, usingUserKey: false };
+  }
+  return { usingUserKey: false };
 }
 
 function safeJsonForInlineScript(obj: unknown): string {
@@ -193,18 +252,103 @@ Reply with ONLY a JSON array of 3 objects:
 "uses" lists the integer ids of fridge items used. Keep 4-6 short steps per recipe.`;
 }
 
-function parseProvider(raw: unknown): ProviderId {
-  if (typeof raw === 'string' && VALID_PROVIDERS.has(raw as ProviderId)) {
-    return raw as ProviderId;
-  }
-  return 'gemini';
-}
 
 async function startServer() {
   const app = express();
   const PORT = Number(process.env.PORT) || 3000;
 
   app.use(express.json({ limit: '25mb' }));
+
+  /* ---------- Local status dashboard (this computer only) ---------- */
+
+  // Not reachable through the tunnel or from other devices: those get a plain 404.
+  app.get('/admin', (req, res) => {
+    if (!isLocalAdminRequest(req)) {
+      res.status(404).send('Not found');
+      return;
+    }
+    res.sendFile(path.resolve(__dirname, 'server/admin.html'));
+  });
+
+  app.get('/api/admin/status', async (req, res) => {
+    if (!isLocalAdminRequest(req)) {
+      res.status(404).json({ error: 'Not found' });
+      return;
+    }
+    res.setHeader('Cache-Control', 'no-store');
+    res.json(await getAdminStatus(PORT));
+  });
+
+  /**
+   * Changes must come from the dashboard page itself. A website open in another tab could
+   * otherwise send requests to localhost from your browser; browsers always attach an Origin
+   * header to such POSTs, so we require it to be this server's own localhost address.
+   */
+  const isDashboardWrite = (req: Request): boolean => {
+    if (!isLocalAdminRequest(req)) return false;
+    const origin = req.get('origin');
+    return origin === `http://localhost:${PORT}` || origin === `http://127.0.0.1:${PORT}`;
+  };
+
+  app.get('/api/admin/models', async (req, res) => {
+    if (!isLocalAdminRequest(req)) {
+      res.status(404).json({ error: 'Not found' });
+      return;
+    }
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ local: await listLocalVisionModels(), cloud: listCloudModels() });
+  });
+
+  // Body: {"action": "start"} or {"action": "stop"}.
+  app.post('/api/admin/tunnel', (req, res) => {
+    if (!isDashboardWrite(req)) {
+      res.status(403).json({ error: 'Only the dashboard on this computer can control the tunnel.' });
+      return;
+    }
+    if (req.body?.action === 'stop') {
+      stopTunnel();
+      res.json({ ok: true });
+      return;
+    }
+    const error = startTunnel(PORT);
+    if (error) {
+      res.status(400).json({ error });
+      return;
+    }
+    res.json({ ok: true });
+  });
+
+  app.post('/api/admin/ollama', async (req, res) => {
+    if (!isDashboardWrite(req)) {
+      res.status(403).json({ error: 'Only the dashboard on this computer can start Ollama.' });
+      return;
+    }
+    const error = await startOllama();
+    if (error) {
+      res.status(400).json({ error });
+      return;
+    }
+    res.json({ ok: true });
+  });
+
+  // Body: {"provider": "ollama", "model": "qwen3-vl:8b-instruct"}, or {"reset": true} for the .env default.
+  app.post('/api/admin/model', async (req, res) => {
+    if (!isDashboardWrite(req)) {
+      res.status(403).json({ error: 'Only the dashboard on this computer can change the model.' });
+      return;
+    }
+    const body = (req.body ?? {}) as { provider?: unknown; model?: unknown; reset?: unknown };
+    const error = body.reset
+      ? await switchModel(null)
+      : VALID_PROVIDERS.has(body.provider as ProviderId) && typeof body.model === 'string'
+        ? await switchModel({ provider: body.provider as ProviderId, model: body.model })
+        : 'Choose a model to switch to.';
+    if (error) {
+      res.status(400).json({ error });
+      return;
+    }
+    res.json({ ok: true, active: getActiveChoice() });
+  });
 
   /* ---------- OpenRouter OAuth PKCE Routes ---------- */
 
@@ -441,27 +585,26 @@ async function startServer() {
   app.get('/api/providers', (req, res) => {
     const orSession = getOpenRouterSession(req);
     const providers = getProviderCatalog({ openrouterConnected: Boolean(orSession) });
-    const defaultProvider =
-      (orSession ? providers.find((p) => p.id === 'openrouter') : null) ??
-      providers.find((p) => p.configured) ??
-      providers[0];
+    const fallback = providers[0];
+    const active = getActiveChoice() ?? { provider: fallback.id, model: fallback.defaultVisionModel };
 
     res.json({
       providers,
       openrouterAccount: orSession ? orSession.account : null,
-      defaultVision: {
-        provider: defaultProvider.id,
-        model: defaultProvider.defaultVisionModel,
-      },
-      defaultRecipe: {
-        provider: defaultProvider.id,
-        model: defaultProvider.defaultRecipeModel,
-      },
+      defaultVision: active,
+      defaultRecipe: active,
     });
   });
 
   app.post('/api/ai/test', async (req, res) => {
-    const provider = parseProvider(req.body?.provider);
+    // The server decides which model to use (the .env default, or a test choice made on
+    // the local dashboard); whatever model the browser sends is ignored.
+    const active = getActiveChoice();
+    if (!active) {
+      res.status(503).json({ error: 'No AI model is set up on the server.' });
+      return;
+    }
+    const provider = active.provider;
     const orSession = getOpenRouterSession(req);
     const catalog = getProviderCatalog({ openrouterConnected: Boolean(orSession) });
     const info = catalog.find((p) => p.id === provider);
@@ -469,14 +612,14 @@ async function startServer() {
       res.status(400).json({ error: 'Unknown provider selected.' });
       return;
     }
-    const model = sanitizeModelId(req.body?.model, info.defaultRecipeModel);
+    const model = active.model;
     const t0 = Date.now();
     try {
       const result = await invokeAI({
         provider,
         model,
         prompt: 'Reply with only the word OK.',
-        apiKeyOverride: provider === 'openrouter' ? orSession?.apiKey : undefined,
+        ...resolveCredentials(req, provider, orSession),
       });
       res.json({
         ok: true,
@@ -492,7 +635,14 @@ async function startServer() {
   });
 
   app.post('/api/ai/read-receipt', async (req, res) => {
-    const provider = parseProvider(req.body?.provider);
+    // The server decides which model to use (the .env default, or a test choice made on
+    // the local dashboard); whatever model the browser sends is ignored.
+    const active = getActiveChoice();
+    if (!active) {
+      res.status(503).json({ error: 'No AI model is set up on the server.' });
+      return;
+    }
+    const provider = active.provider;
     const orSession = getOpenRouterSession(req);
     const catalog = getProviderCatalog({ openrouterConnected: Boolean(orSession) });
     const info = catalog.find((p) => p.id === provider);
@@ -513,17 +663,54 @@ async function startServer() {
       return;
     }
 
-    const model = sanitizeModelId(req.body?.model, info.defaultVisionModel);
+    const model = active.model;
     const t0 = Date.now();
 
+    // Scans can take over a minute (on-device models, or several people queued), and proxies
+    // such as Cloudflare tunnels give up if no response starts within 100 seconds. So send the
+    // headers now and a space every 15 seconds while waiting; JSON parsers ignore leading
+    // whitespace. From here on, failures are reported as {"error": ...} in the body.
+    res.status(200);
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.write(' '); // sends the headers right away (flushHeaders alone does not, behind some proxies)
+    const keepAlive = setInterval(() => res.write(' '), 15_000);
+    // Stop if the client goes away. (Not req 'close': that fires once the upload has been read.)
+    res.on('close', () => clearInterval(keepAlive));
+    const track = trackRequest(req, res, 'Receipt scan');
+    const send = (body: Record<string, unknown>) => {
+      clearInterval(keepAlive);
+      if (typeof body.error === 'string') {
+        track.fail(body.error);
+      } else {
+        const items = Array.isArray(body.items) ? (body.items as Array<{ is_food?: unknown }>) : [];
+        track.done(`${items.length} lines read, ${items.filter((i) => i.is_food).length} food items`);
+      }
+      res.end(JSON.stringify(body));
+    };
+
     try {
+      if (provider === 'ollama') {
+        // Two short steps instead of one 12K-token prompt; see server/localReceipt.ts.
+        const local = await readReceiptLocal({ model, image: { base64: imageBase64, mimeType }, fk: FK });
+        send({
+          store: local.store,
+          purchase_date: local.purchase_date,
+          items: local.items,
+          providerUsed: 'ollama',
+          modelUsed: local.modelUsed,
+          seconds: Math.max(1, Math.round((Date.now() - t0) / 1000)),
+        });
+        return;
+      }
+
       const result = await invokeAI({
         provider,
         model,
         prompt: buildReceiptPrompt(),
         image: { base64: imageBase64, mimeType },
         jsonMode: true,
-        apiKeyOverride: provider === 'openrouter' ? orSession?.apiKey : undefined,
+        ...resolveCredentials(req, provider, orSession),
       });
 
       const parsed = extractJsonFromText(result.text) as {
@@ -533,13 +720,13 @@ async function startServer() {
       };
 
       if (!parsed || !Array.isArray(parsed.items)) {
-        res.status(502).json({
+        send({
           error: 'The AI model returned an unexpected receipt structure. Try again or pick another vision model.',
         });
         return;
       }
 
-      res.json({
+      send({
         store: typeof parsed.store === 'string' ? parsed.store : 'Unknown store',
         purchase_date: typeof parsed.purchase_date === 'string' ? parsed.purchase_date : null,
         items: parsed.items,
@@ -549,12 +736,19 @@ async function startServer() {
       });
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Something went wrong reading the receipt.';
-      res.status(502).json({ error: msg });
+      send({ error: msg });
     }
   });
 
   app.post('/api/ai/recipes', async (req, res) => {
-    const provider = parseProvider(req.body?.provider);
+    // The server decides which model to use (the .env default, or a test choice made on
+    // the local dashboard); whatever model the browser sends is ignored.
+    const active = getActiveChoice();
+    if (!active) {
+      res.status(503).json({ error: 'No AI model is set up on the server.' });
+      return;
+    }
+    const provider = active.provider;
     const orSession = getOpenRouterSession(req);
     const catalog = getProviderCatalog({ openrouterConnected: Boolean(orSession) });
     const info = catalog.find((p) => p.id === provider);
@@ -591,14 +785,26 @@ async function startServer() {
       return;
     }
 
-    const model = sanitizeModelId(req.body?.model, info.defaultRecipeModel);
+    const model = active.model;
 
     res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
     res.setHeader('Cache-Control', 'no-cache, no-transform');
     res.setHeader('Connection', 'keep-alive');
-    res.flushHeaders?.();
+    // Start the stream now and send an SSE comment every 15s until the model starts writing,
+    // so proxies like Cloudflare (100s limit) don't drop requests waiting behind other scans.
+    // The client ignores comment lines.
+    res.write(': connected\n\n');
+    const keepAlive = setInterval(() => res.write(': ping\n\n'), 15_000);
+    res.on('close', () => clearInterval(keepAlive));
 
+    const track = trackRequest(req, res, 'Recipes');
     const sendEvent = (event: string, data: unknown) => {
+      if (event === 'done') {
+        const list = (data as { recipes?: unknown[] }).recipes ?? [];
+        track.done(`${list.length} recipe${list.length === 1 ? '' : 's'} suggested`);
+      } else if (event === 'error') {
+        track.fail(String((data as { error?: unknown }).error ?? 'Recipe request failed'));
+      }
       res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
     };
 
@@ -608,7 +814,7 @@ async function startServer() {
         model,
         prompt: buildRecipePrompt(soon, rest, diets, dislikes, fresh),
         jsonMode: true,
-        apiKeyOverride: provider === 'openrouter' ? orSession?.apiKey : undefined,
+        ...resolveCredentials(req, provider, orSession),
         onChunk: (chunk) => {
           sendEvent('chunk', { text: chunk });
         },
@@ -672,6 +878,11 @@ async function startServer() {
 
   app.listen(PORT, '0.0.0.0', () => {
     console.log(`Grocery AI server listening on http://localhost:${PORT}`);
+    setWarmUpImage(path.resolve(__dirname, 'public/samples/receipt_A_harvest_lane.jpg'));
+    // Set by the "Start Grocery AI" launcher so phones can connect right away.
+    if (process.env.START_TUNNEL === '1') startTunnel(PORT);
+    const active = getActiveChoice();
+    if (active?.provider === 'ollama') void warmUpOllamaModel(active.model);
   });
 }
 

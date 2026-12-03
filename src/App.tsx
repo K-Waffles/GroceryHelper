@@ -1,13 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  disconnectOpenRouter,
-  fetchOpenRouterModels,
-  fetchProviders,
-  readReceiptWithAI,
-  setOpenRouterSessionToken,
-  startOpenRouterOAuth,
-  streamRecipesWithAI,
-} from './lib/aiClient';
+import { fetchProviders, readReceiptWithAI, streamRecipesWithAI } from './lib/aiClient';
 import { FACTS, foodLook } from './lib/foodFacts';
 import {
   FK,
@@ -30,10 +22,6 @@ import {
 import type {
   AppState,
   GroceryItem,
-  ModelChoice,
-  OpenRouterAccountMeta,
-  ProviderInfo,
-  ProviderModelOption,
   RawReceiptItem,
   RecipeSuggestion,
   RecipesState,
@@ -51,9 +39,11 @@ import { SettingsView } from './components/SettingsView';
 
 const STORAGE_KEY = 'grocery-ai-open-v1';
 
+// Placeholder until /api/providers answers; the server decides which model the app uses
+// (the on-device Ollama model when configured). There is no model choice in the UI.
 const DEFAULT_AI = {
-  vision: { provider: 'gemini' as const, model: 'gemini-4-hydrogen' },
-  recipe: { provider: 'gemini' as const, model: 'gemini-4-hydrogen' },
+  vision: { provider: 'ollama' as const, model: 'grocery-vision' },
+  recipe: { provider: 'ollama' as const, model: 'grocery-vision' },
 };
 
 function createBlankState(): AppState {
@@ -86,10 +76,8 @@ function loadInitialState(): AppState {
         ...createBlankState(),
         ...parsed,
         profile: { ...createBlankState().profile, ...(parsed.profile || {}) },
-        ai: {
-          vision: { ...DEFAULT_AI.vision, ...(parsed.ai?.vision || {}) },
-          recipe: { ...DEFAULT_AI.recipe, ...(parsed.ai?.recipe || {}) },
-        },
+        // Ignore any model saved by older versions that had a model picker.
+        ai: { vision: { ...DEFAULT_AI.vision }, recipe: { ...DEFAULT_AI.recipe } },
       };
     }
   } catch {
@@ -108,11 +96,8 @@ const NAV_TABS: Array<{ id: TabId; label: string }> = [
 
 export default function App() {
   const [state, setState] = useState<AppState>(loadInitialState);
-  const [providers, setProviders] = useState<ProviderInfo[]>([]);
-  const [openRouterAccount, setOpenRouterAccount] = useState<OpenRouterAccountMeta | null>(null);
-  const [openRouterModels, setOpenRouterModels] = useState<ProviderModelOption[]>([]);
-  const [openRouterConnecting, setOpenRouterConnecting] = useState(false);
-  const [popupBlockedUrl, setPopupBlockedUrl] = useState<string | null>(null);
+  // False when the server has no working AI model (e.g. Ollama not set up).
+  const [aiReady, setAiReady] = useState(true);
 
   const [scan, setScan] = useState<ScanSession | null>(null);
   const [recipes, setRecipes] = useState<RecipesState>({
@@ -139,130 +124,23 @@ export default function App() {
     }
   }, [state]);
 
-  const refreshProviders = useCallback(
-    async (preferOpenRouter = false) => {
-      try {
-        const data = await fetchProviders();
-        setProviders(data.providers);
-        setOpenRouterAccount(data.openrouterAccount);
-        setState((prev) => {
-          if (preferOpenRouter) {
-            const orProv = data.providers.find((p) => p.id === 'openrouter');
-            if (orProv?.configured) {
-              return {
-                ...prev,
-                ai: {
-                  vision:
-                    prev.ai.vision.provider === 'openrouter'
-                      ? prev.ai.vision
-                      : { provider: 'openrouter', model: orProv.defaultVisionModel },
-                  recipe:
-                    prev.ai.recipe.provider === 'openrouter'
-                      ? prev.ai.recipe
-                      : { provider: 'openrouter', model: orProv.defaultRecipeModel },
-                },
-              };
-            }
-          }
-          const visionProv = data.providers.find((p) => p.id === prev.ai.vision.provider);
-          const recipeProv = data.providers.find((p) => p.id === prev.ai.recipe.provider);
-          const nextVision =
-            visionProv && visionProv.configured ? prev.ai.vision : data.defaultVision;
-          const nextRecipe =
-            recipeProv && recipeProv.configured ? prev.ai.recipe : data.defaultRecipe;
-          if (
-            nextVision.provider === prev.ai.vision.provider &&
-            nextVision.model === prev.ai.vision.model &&
-            nextRecipe.provider === prev.ai.recipe.provider &&
-            nextRecipe.model === prev.ai.recipe.model
-          ) {
-            return prev;
-          }
-          return {
-            ...prev,
-            ai: { vision: nextVision, recipe: nextRecipe },
-          };
-        });
-      } catch {
-        // Keep current defaults if offline
-      }
-    },
-    []
-  );
-
+  // Always use the server's default model.
   useEffect(() => {
-    refreshProviders(false);
-  }, [refreshProviders]);
-
-  // Listen for OpenRouter OAuth PKCE popup callback messages
-  useEffect(() => {
-    const handleMessage = (event: MessageEvent) => {
-      const origin = event.origin;
-      const isTrustedOrigin =
-        origin === window.location.origin ||
-        origin.endsWith('.run.app') ||
-        origin.startsWith('http://localhost:') ||
-        origin.startsWith('http://127.0.0.1:');
-      if (!isTrustedOrigin) return;
-
-      const data = event.data;
-      if (!data || typeof data !== 'object') return;
-
-      if (data.type === 'OPENROUTER_AUTH_SUCCESS' && typeof data.sessionToken === 'string') {
-        setOpenRouterSessionToken(data.sessionToken);
-        setOpenRouterConnecting(false);
-        setPopupBlockedUrl(null);
-        if (data.account) {
-          setOpenRouterAccount(data.account as OpenRouterAccountMeta);
-        }
-        refreshProviders(true);
-        fetchOpenRouterModels().then((models) => {
-          if (models.length) setOpenRouterModels(models);
-        });
-        showToast('OpenRouter account connected — 300+ models ready');
-      } else if (data.type === 'OPENROUTER_AUTH_ERROR') {
-        setOpenRouterConnecting(false);
-        showToast(typeof data.error === 'string' ? data.error : 'OpenRouter sign-in did not complete.');
-      }
-    };
-
-    window.addEventListener('message', handleMessage);
-    return () => window.removeEventListener('message', handleMessage);
-  }, [refreshProviders, showToast]);
-
-  const handleConnectOpenRouter = useCallback(async () => {
-    setOpenRouterConnecting(true);
-    setPopupBlockedUrl(null);
-    try {
-      const { authUrl } = await startOpenRouterOAuth();
-      const popup = window.open(authUrl, 'openrouter_oauth', 'width=600,height=720');
-      if (!popup) {
-        setOpenRouterConnecting(false);
-        setPopupBlockedUrl(authUrl);
-        setState((prev) => ({ ...prev, tab: 'settings' }));
-        showToast('Popup blocked — use the OpenRouter sign-in link in Settings');
-        return;
-      }
-      // Clear connecting state if user closes popup manually
-      const poll = window.setInterval(() => {
-        if (popup.closed) {
-          window.clearInterval(poll);
-          setOpenRouterConnecting(false);
-        }
-      }, 600);
-    } catch (err: unknown) {
-      setOpenRouterConnecting(false);
-      showToast(err instanceof Error ? err.message : 'Could not start OpenRouter sign-in.');
-    }
-  }, [showToast]);
-
-  const handleDisconnectOpenRouter = useCallback(async () => {
-    await disconnectOpenRouter();
-    setOpenRouterAccount(null);
-    setPopupBlockedUrl(null);
-    await refreshProviders(false);
-    showToast('OpenRouter disconnected — switched back to built-in Gemini');
-  }, [refreshProviders, showToast]);
+    fetchProviders()
+      .then((data) => {
+        const ready = Boolean(
+          data.providers.find((p) => p.id === data.defaultVision.provider)?.configured
+        );
+        setAiReady(ready);
+        setState((prev) => ({
+          ...prev,
+          ai: { vision: data.defaultVision, recipe: data.defaultRecipe },
+        }));
+      })
+      .catch(() => {
+        // Keep the placeholder if the server can't be reached; requests will report the error.
+      });
+  }, []);
 
   const todayIso = state.today || realToday();
 
@@ -727,15 +605,7 @@ export default function App() {
     );
   };
 
-  /* ---------- Settings & AI Model updates ---------- */
-
-  const handleChangeVisionModel = (next: ModelChoice) => {
-    setState((prev) => ({ ...prev, ai: { ...prev.ai, vision: next } }));
-  };
-
-  const handleChangeRecipeModel = (next: ModelChoice) => {
-    setState((prev) => ({ ...prev, ai: { ...prev.ai, recipe: next } }));
-  };
+  /* ---------- Settings ---------- */
 
   const handleToggleDiet = (diet: string) => {
     setState((prev) => {
@@ -757,10 +627,6 @@ export default function App() {
 
   const showNudge =
     state.tab !== 'fridge' && urgentItems.length > 0 && state.later !== todayIso;
-
-  const openRouterConnected = Boolean(openRouterAccount?.connected);
-  const activeProviderLabel =
-    providers.find((p) => p.id === state.ai.vision.provider)?.name || state.ai.vision.provider;
 
   return (
     <div className="min-h-screen flex flex-col bg-[#F8FAF9] text-[#111815]">
@@ -835,7 +701,7 @@ export default function App() {
         </div>
       </header>
 
-      {/* Workspace Utility Bar (Date / Demo Controls + Active AI Model & OpenRouter Connect) */}
+      {/* Workspace Utility Bar (Date / Demo Controls) */}
       <div className="border-b border-[#E4E8E6] bg-[#F3F6F4]">
         <div className="max-w-6xl mx-auto px-4 sm:px-6 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs">
           <div className="flex flex-wrap items-center gap-2">
@@ -876,40 +742,6 @@ export default function App() {
                 )}
               </div>
             )}
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2.5 text-[#52605A]">
-            <span>AI:</span>
-            <span className="font-mono font-medium text-[#111815] truncate max-w-[230px]">
-              {activeProviderLabel} · {state.ai.vision.model}
-            </span>
-            <span aria-hidden="true">·</span>
-            {openRouterConnected ? (
-              <button
-                type="button"
-                onClick={() => setTab('settings')}
-                className="font-semibold text-[#15803D] hover:underline underline-offset-2 whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                OpenRouter connected
-              </button>
-            ) : (
-              <button
-                type="button"
-                disabled={openRouterConnecting}
-                onClick={handleConnectOpenRouter}
-                className="font-semibold text-[#166534] hover:underline underline-offset-2 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                {openRouterConnecting ? 'Connecting…' : 'Connect OpenRouter'}
-              </button>
-            )}
-            <span aria-hidden="true">·</span>
-            <button
-              type="button"
-              onClick={() => setTab('settings')}
-              className="font-medium text-[#52605A] hover:text-[#111815] whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              Switch model
-            </button>
           </div>
         </div>
       </div>
@@ -972,13 +804,7 @@ export default function App() {
           <ScanView
             scan={scan}
             todayIso={todayIso}
-            providers={providers}
-            openRouterModels={openRouterModels}
-            openRouterConnected={openRouterConnected}
-            visionModel={state.ai.vision}
-            onChangeVisionModel={handleChangeVisionModel}
-            onConnectOpenRouter={handleConnectOpenRouter}
-            onOpenSettings={() => setTab('settings')}
+            aiReady={aiReady}
             onPickFile={handlePickFile}
             onPickSample={handlePickSample}
             onToggleDateToday={(checked) =>
@@ -996,13 +822,8 @@ export default function App() {
           <RecipesView
             state={state}
             todayIso={todayIso}
-            providers={providers}
-            openRouterModels={openRouterModels}
-            openRouterConnected={openRouterConnected}
-            recipeModel={state.ai.recipe}
+            aiReady={aiReady}
             recipes={recipes}
-            onChangeRecipeModel={handleChangeRecipeModel}
-            onConnectOpenRouter={handleConnectOpenRouter}
             onOpenSettings={() => setTab('settings')}
             onSuggestRecipes={handleSuggestRecipes}
             onCookRecipe={handleCookRecipe}
@@ -1015,15 +836,6 @@ export default function App() {
         {state.tab === 'settings' && (
           <SettingsView
             state={state}
-            providers={providers}
-            openRouterAccount={openRouterAccount}
-            openRouterModels={openRouterModels}
-            openRouterConnecting={openRouterConnecting}
-            popupBlockedUrl={popupBlockedUrl}
-            onConnectOpenRouter={handleConnectOpenRouter}
-            onDisconnectOpenRouter={handleDisconnectOpenRouter}
-            onChangeVisionModel={handleChangeVisionModel}
-            onChangeRecipeModel={handleChangeRecipeModel}
             onToggleDiet={handleToggleDiet}
             onChangeDislikes={(dislikes) =>
               setState((prev) => ({ ...prev, profile: { ...prev.profile, dislikes } }))

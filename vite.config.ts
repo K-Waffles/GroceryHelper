@@ -39,6 +39,9 @@ export default defineConfig(() => {
       hmr: process.env.DISABLE_HMR !== 'true',
       // Disable file watching when DISABLE_HMR is true to save CPU during agent edits.
       watch: process.env.DISABLE_HMR === 'true' ? null : {},
+      // Allow Cloudflare quick-tunnel links (https://<random>.trycloudflare.com) so phones
+      // off the local network can reach the dev server. Vite rejects unknown hostnames by default.
+      allowedHosts: ['.trycloudflare.com'],
     },
   };
 });

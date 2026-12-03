@@ -186,7 +186,7 @@ export function FridgeView({
         </h1>
         <p className="mt-2.5 text-sm leading-relaxed text-[#52605A] max-w-md mx-auto">
           Snap a grocery receipt and Grocery AI builds your “eat this first” list using USDA
-          FoodKeeper storage times — powered by whichever AI model you choose.
+          FoodKeeper storage times.
         </p>
         <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
           <button
